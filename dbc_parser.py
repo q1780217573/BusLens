@@ -39,7 +39,7 @@ if HAS_DND:
             setattr(tk.BaseWidget, _meth,
                     getattr(TkinterDnD.DnDWrapper, _meth))
 
-__version__ = "3.2.1"
+__version__ = "3.2.2"
 
 # 尝试导入 python-can
 try:
@@ -1175,7 +1175,9 @@ class DbcParserApp(_AppBase):
         f2.pack(fill="x", padx=8, pady=4)
         ctk.CTkLabel(f2, text="输出格式：", font=("Microsoft YaHei UI", 12)).pack(side="left")
         self.conv_fmt_var = ctk.StringVar(value="BLF")
-        fmt_menu = ctk.CTkOptionMenu(f2, values=["BLF", "ASC", "TRC"], variable=self.conv_fmt_var, width=80)
+        fmt_menu = ctk.CTkOptionMenu(f2, values=["BLF", "ASC", "TRC"],
+                                     variable=self.conv_fmt_var, width=80,
+                                     command=self._conv_on_fmt)
         fmt_menu.pack(side="left", padx=4)
         self.conv_out_var = ctk.StringVar()
         ctk.CTkEntry(f2, textvariable=self.conv_out_var, width=350, placeholder_text="自动生成或手动指定").pack(side="left", padx=4, fill="x", expand=True)
@@ -1815,6 +1817,22 @@ class DbcParserApp(_AppBase):
         fmt = self.conv_fmt_var.get().lower()
         self.conv_out_var.set(str(p.with_suffix(f".{fmt}")))
 
+    def _conv_on_fmt(self, choice=None):
+        """切换输出格式时同步改输出文件后缀
+
+        以前这个下拉没有绑回调：后缀只在「浏览」选输入时按当时的格式生成一次，
+        之后切格式不再更新，于是出现「选了 ASC、文件名还是 .blf」——
+        convert_log 按新格式写内容、却写进旧后缀的路径。
+        后缀保持自动跟随；用户手动填的路径也一并改后缀，否则还是名实不符。
+        """
+        fmt = self.conv_fmt_var.get().lower()
+        out = self.conv_out_var.get().strip()
+        if not out:
+            return
+        p = Path(out)
+        if p.suffix.lower() != f".{fmt}":
+            self.conv_out_var.set(str(p.with_suffix(f".{fmt}")))
+
     def _conv_do(self):
         inp = self.conv_in_var.get().strip()
         if not inp or not os.path.isfile(inp):
@@ -1824,7 +1842,12 @@ class DbcParserApp(_AppBase):
         out = self.conv_out_var.get().strip()
         if not out:
             out = str(Path(inp).with_suffix(f".{fmt}"))
-            self.conv_out_var.set(out)
+        else:
+            # 兜底：路径后缀与所选格式不一致时一并纠正，避免写出名实不符的文件
+            p = Path(out)
+            if p.suffix.lower() != f".{fmt}":
+                out = str(p.with_suffix(f".{fmt}"))
+        self.conv_out_var.set(out)
         self._conv_log(f"正在转换: {inp} → {out} ...")
         self.update_idletasks()
         ok, msg = convert_log(inp, out, fmt)
