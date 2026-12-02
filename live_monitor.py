@@ -933,6 +933,8 @@ class LiveTab(ctk.CTkFrame):
         self.frame_seq = 0
         self._pending_frames = []
         self.tp_listeners = []
+        self.tx_stats = {}            # 已发送报文：mid -> {count, last_data}
+        self.selected_tx = False
         self.recorder = None
         self.read_only = False
         self.pcan_cfg = pc.CanConfig() if HAS_PCAN_CFG else None
@@ -1115,6 +1117,7 @@ class LiveTab(ctk.CTkFrame):
         self.msg_tree.pack(side="left", fill="both", expand=True)
         sv.pack(side="right", fill="y")
         self.msg_tree.tag_configure("alt", background=c["row_alt"])
+        self.msg_tree.tag_configure("tx", foreground="#E08A2E")
         self.msg_tree.bind("<<TreeviewSelect>>", self._on_select)
 
         # 右：信号详情
@@ -1518,6 +1521,7 @@ class LiveTab(ctk.CTkFrame):
             self.frame_tree.delete(*self.frame_tree.get_children())
         self._pending_frames = []
         self.frame_seq = 0
+        self.tx_stats.clear()
         if hasattr(self, "frame_count_lbl"):
             self.frame_count_lbl.configure(text="0 帧")
         self._say("已清空")
@@ -1647,6 +1651,32 @@ class LiveTab(ctk.CTkFrame):
                     pass
             n += 1
 
+    def push_tx(self, msg):
+        """把上位机发出的帧也记进逐帧视图，方向显示 Tx
+
+        逐帧视图的方向列本来就认 is_rx=False，只是发送路径以前从不入列，
+        所以列表里永远只有 Rx。聚合视图保持只统计接收帧 —— 发送帧混进去
+        会把周期和计数算乱；要看自己发了什么，切到逐帧视图即可。
+        帧类型（CAN / CANFD）由 is_fd 决定，发送时已按通道标好。
+        """
+        try:
+            if not getattr(msg, "timestamp", None):
+                msg.timestamp = time.time()
+            self._pending_frames.append(msg)
+            if len(self._pending_frames) > 4000:
+                del self._pending_frames[:-4000]
+            # 聚合视图：按 ID 单独记一行，只记次数与最近数据。
+            # 刻意不 feed 进 monitor —— 发送帧一旦参与周期计算，
+            # 接收侧的实测周期会被拉偏，看起来像"周期抖动"。
+            mid = msg.arbitration_id
+            rec = self.tx_stats.get(mid)
+            if rec is None:
+                rec = self.tx_stats[mid] = {"count": 0, "last_data": None}
+            rec["count"] += 1
+            rec["last_data"] = bytes(getattr(msg, "data", b"") or b"")
+        except Exception:
+            pass
+
     def _tick(self):
         self._drain()
         if self.view_mode == "frames":
@@ -1681,15 +1711,25 @@ class LiveTab(ctk.CTkFrame):
         name = self.messages.get(mid, {}).get("name", "").lower()
         return f in f"0x{mid:x}" or f in str(mid) or f in name
 
-    def _row_values(self, mid, rec):
+    def _row_values(self, mid, rec, tx=False):
         m = self.messages.get(mid, {})
         name = m.get("name", "（DBC 中无此报文）")
+        if tx:
+            name += "  · 发送"
         dlc = str(m.get("dlc", "-"))
+        if tx:
+            # 发送帧不参与周期计算：手动单发没有周期，周期发送的间隔由设定决定，
+            # 混进接收周期会让接收侧的数字失真，所以统一显示「—」
+            return (f"0x{mid:X}", name, dlc, "—", rec["count"], "—", "")
         period = f"{rec['period']:.1f}" if rec["period"] is not None else "—"
         return (f"0x{mid:X}", name, dlc, period, rec["count"], rec["changed"], "")
 
     def _refresh_msgs(self):
-        """增量更新，不重建整表，避免选中丢失和滚动跳动"""
+        """增量更新，不重建整表，避免选中丢失和滚动跳动
+
+        发送过的报文单独占一行（iid 带 tx: 前缀），与接收行互不干扰：
+        同一 ID 若双向都有，会出现两行，一眼能分清哪条是发出去、哪条是收进来。
+        """
         tree = self.msg_tree
         shown = 0
         for mid in sorted(self.monitor.msgs):
@@ -1708,12 +1748,38 @@ class LiveTab(ctk.CTkFrame):
                 tree.insert("", "end", iid=iid, values=vals,
                             tags=("alt",) if shown % 2 else ())
             shown += 1
-        # 清掉已消失的 ID（iid 是整数字符串，monitor.msgs 的 key 是整数）
+
+        # 发送行：追加在接收行之后，橙色区分
+        tx_n = 0
+        for mid in sorted(getattr(self, "tx_stats", {})):
+            rec = self.tx_stats[mid]
+            iid = f"tx:{mid}"
+            if not self._visible(mid, rec):
+                if tree.exists(iid):
+                    tree.delete(iid)
+                continue
+            vals = self._row_values(mid, rec, tx=True)
+            if tree.exists(iid):
+                cur = tree.item(iid, "values")
+                if tuple(str(x) for x in cur) != tuple(str(x) for x in vals):
+                    tree.item(iid, values=vals)
+            else:
+                tree.insert("", "end", iid=iid, values=vals, tags=("tx",))
+            tx_n += 1
+
+        # 清掉已消失的行（接收行是整数字符串，发送行带 tx: 前缀，分开判断）
         for iid in tree.get_children():
+            if iid.startswith("tx:"):
+                mid_i = int(iid[3:])
+                if (mid_i not in self.tx_stats
+                        or not self._visible(mid_i, self.tx_stats[mid_i])):
+                    tree.delete(iid)
+                continue
             mid_i = int(iid)
             if mid_i not in self.monitor.msgs or not self._visible(mid_i, self.monitor.msgs[mid_i]):
                 tree.delete(iid)
-        self.count_lbl.configure(text=f"{shown} 种")
+        self.count_lbl.configure(
+            text=f"{shown} 种" + (f" · 发 {tx_n}" if tx_n else ""))
 
     def _rebuild_msgs(self):
         self.filter_text = self.filter_var.get().strip()
@@ -1722,7 +1788,15 @@ class LiveTab(ctk.CTkFrame):
 
     def _on_select(self, _event=None):
         sel = self.msg_tree.selection()
-        self.selected = int(sel[0]) if sel else None
+        if sel and sel[0].startswith("tx:"):
+            self.selected = int(sel[0][3:])
+            self.selected_tx = True
+        elif sel:
+            self.selected = int(sel[0])
+            self.selected_tx = False
+        else:
+            self.selected = None
+            self.selected_tx = False
         self.sig_tree.delete(*self.sig_tree.get_children())
         try:
             self.raw_bar.delete(0, "end")
@@ -1731,7 +1805,11 @@ class LiveTab(ctk.CTkFrame):
 
     def _refresh_signals(self):
         mid = self.selected
-        rec = self.monitor.msgs.get(mid)
+        # 发送行没有接收记录，数据取自发件计数里的最近一帧
+        if getattr(self, "selected_tx", False):
+            rec = self.tx_stats.get(mid)
+        else:
+            rec = self.monitor.msgs.get(mid)
         if rec is None or rec["last_data"] is None:
             return
         msg = self.messages.get(mid)
@@ -2132,9 +2210,18 @@ class UdsWindow(ctk.CTkToplevel):
                     raise RuntimeError("通道未连接")
                 cfg = getattr(self.live, "pcan_cfg", None)
                 fd = bool(getattr(cfg, "is_fd", False))
-                bus.send(can.Message(arbitration_id=aid, data=data,
-                                     is_extended_id=False, is_rx=False,
-                                     is_fd=fd and len(data) > 8))
+                # 帧类型必须跟随通道。以前写成 is_fd=fd and len(data) > 8：
+                # UDS 的短请求（10 03 / 3E 00 / 22 F1 90）补零后只有 8 字节，
+                # 会被当成经典帧发出去，FD-only 网络直接丢弃，
+                # 表现为「请求发出去了、一直等不到响应」。
+                m = can.Message(arbitration_id=aid, data=data,
+                                is_extended_id=False, is_rx=False,
+                                is_fd=fd)
+                try:
+                    self.live.push_tx(m)     # 自己发的请求也进逐帧视图，标 Tx
+                except Exception:
+                    pass
+                bus.send(m)
             self.client = uds.UdsClient(send_fn, 0x704, 0x705, 1.0)
             self.session_mgr = uds.UdsSession(self.client)
         self._sync_transport()
@@ -3206,11 +3293,16 @@ class ReplayWindow(ctk.CTkToplevel):
         bus = self._bus()
         if bus is None:
             raise RuntimeError("通道已断开")
-        bus.send(can.Message(
+        out = can.Message(
             arbitration_id=m.arbitration_id, data=m.data,
             is_extended_id=m.is_extended_id,
             is_remote_frame=m.is_remote_frame,
-            is_fd=m.is_fd, is_rx=False))
+            is_fd=m.is_fd, is_rx=False)
+        try:
+            self.live.push_tx(out)   # 回放帧同样标 Tx
+        except Exception:
+            pass
+        bus.send(out)
         self._sent += 1
 
     def _update_progress(self):
@@ -3614,6 +3706,9 @@ class RawSendWindow(ctk.CTkToplevel):
         if self.ffmt_var.get() == "远程帧":
             data = b""
         ext = self.ftype_var.get() == "扩展帧"
+        remote = (self.ffmt_var.get() == "远程帧")
+        cfg = getattr(self.live, "pcan_cfg", None)
+        fd = bool(getattr(cfg, "is_fd", False))
         if self.id_inc_var.get() and offset:
             mid = (mid + offset) & (0x1FFFFFFF if ext else 0x7FF)
         if self.data_inc_var.get() and offset and data:
@@ -3623,13 +3718,18 @@ class RawSendWindow(ctk.CTkToplevel):
         return can.Message(
             arbitration_id=mid, data=data,
             is_extended_id=ext,
-            is_remote_frame=(self.ffmt_var.get() == "远程帧"),
-            is_fd=(len(data) > 8), is_rx=False)
+            is_remote_frame=remote,
+            # 帧类型跟随通道；CAN FD 不支持远程帧，选了远程帧就按经典帧发
+            is_fd=(fd and not remote), is_rx=False)
 
     def _send_frame(self, msg):
         bus = self._bus()
         if bus is None:
             raise RuntimeError("通道已断开")
+        try:
+            self.live.push_tx(msg)
+        except Exception:
+            pass
         bus.send(msg)
 
     def _toggle_send(self):
@@ -4823,10 +4923,17 @@ class SendWindow(ctk.CTkToplevel):
             r["_warned"] = True
             self._say(f"0x{r['mid']:X} 有信号未写入：" + "；".join(missed[:3]),
                       warn=True)
-        bus.send(can.Message(
+        cfg = getattr(self.live, "pcan_cfg", None)
+        fd = bool(getattr(cfg, "is_fd", False))
+        out = can.Message(
             arbitration_id=r["mid"], data=data,
-            is_extended_id=bool(m.get("ext")), is_fd=(len(data) > 8),
-            is_rx=False))
+            is_extended_id=bool(m.get("ext")), is_fd=fd,
+            is_rx=False)
+        try:
+            self.live.push_tx(out)
+        except Exception:
+            pass
+        bus.send(out)
         r["count"] += 1
         if target and r["count"] >= target:
             r["done"] = True          # 只标本轮发完，不动用户的勾选
