@@ -39,7 +39,7 @@ if HAS_DND:
             setattr(tk.BaseWidget, _meth,
                     getattr(TkinterDnD.DnDWrapper, _meth))
 
-__version__ = "3.2.2"
+__version__ = "3.2.3"
 
 # 尝试导入 python-can
 try:
@@ -911,7 +911,11 @@ class DbcParserApp(_AppBase):
     LOG_EXT = (".trc", ".asc", ".blf", ".txt", ".log", ".hex", ".dat", ".csv")
 
     def _handle_paths(self, paths):
-        """文件类型决定行为，与拖到哪个控件无关"""
+        """按文件类型分流；当前停在转换页时，日志文件进转换输入框，不跳去解析页
+
+        以前这里不看当前页，拖日志一律调 _do_import，而 _do_import 末尾会
+        tabs.set("解析")——于是往转换页拖文件会被直接弹走。
+        """
         paths = [p for p in (paths or []) if p and os.path.isfile(p)]
         if not paths:
             return
@@ -925,19 +929,25 @@ class DbcParserApp(_AppBase):
         dbcs = [p for p in paths if p.lower().endswith(self.DBC_EXT)]
         logs = [p for p in paths if p.lower().endswith(self.LOG_EXT)]
 
+        try:
+            on_convert = (self.tabs.get() == "转换")
+        except Exception:
+            on_convert = False
+
         if dbcs:
             self._load_dbc(dbcs[0])
+
         if logs:
-            self._do_import(logs[0])
-        if dbcs or logs:
+            if on_convert:
+                # 转换页只接日志：填输入框、按当前格式生成输出路径，留在本页
+                self._conv_take_path(logs[0])
+            else:
+                self._do_import(logs[0])
+
+        if dbcs:
             self.tabs.set("解析")
-            done = []
-            if dbcs:
-                done.append(f"DBC {os.path.basename(dbcs[0])}")
-            if logs:
-                done.append(f"日志 {os.path.basename(logs[0])}")
-            self._status("已拖入 · " + " / ".join(done))
-        else:
+            self._status(f"已拖入 · DBC {os.path.basename(dbcs[0])}")
+        elif not logs and not dbcs:
             self._status("!! 不支持的文件类型：只认 .dbc 与 "
                          ".trc/.asc/.blf/.txt/.hex")
 
@@ -1832,6 +1842,13 @@ class DbcParserApp(_AppBase):
         p = Path(out)
         if p.suffix.lower() != f".{fmt}":
             self.conv_out_var.set(str(p.with_suffix(f".{fmt}")))
+
+    def _conv_take_path(self, path):
+        """拖到转换页的文件：填进输入框，按当前格式生成输出路径，不跳页"""
+        self.conv_in_var.set(path)
+        fmt = self.conv_fmt_var.get().lower()
+        self.conv_out_var.set(str(Path(path).with_suffix(f".{fmt}")))
+        self._status(f"已拖入转换 · {os.path.basename(path)} → .{fmt}")
 
     def _conv_do(self):
         inp = self.conv_in_var.get().strip()
