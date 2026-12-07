@@ -22,6 +22,8 @@ from datetime import datetime
 import customtkinter as ctk
 from PIL import Image
 
+from hex_bar import BitHexBar, sig_bit_pairs
+
 # 拖拽：tkdnd 只在根窗口注入方法，子控件要手动补上，否则
 # dbc_entry / import_tree 调 drop_target_register 会 AttributeError
 try:
@@ -39,7 +41,7 @@ if HAS_DND:
             setattr(tk.BaseWidget, _meth,
                     getattr(TkinterDnD.DnDWrapper, _meth))
 
-__version__ = "3.2.4"
+__version__ = "3.2.5"
 
 # 尝试导入 python-can
 try:
@@ -722,8 +724,10 @@ class DbcParserApp(_AppBase):
         self.config_path = self._config_path()
         self.imported_records = []  # [(ts, id, ext, data, is_rx), ...]
 
+        self._last_click = None
         self._build_ui()
         self._load_last_dbc()
+        self._bind_keys()
 
     def _config_path(self):
         """
@@ -751,6 +755,23 @@ class DbcParserApp(_AppBase):
         self._build_body()
         self._build_statusbar()
         self._setup_dnd()
+        self._setup_tree_styles()
+        self._tick_status()
+
+    def _setup_tree_styles(self):
+        """ttk 自定义样式必须放在所有 UI 建完之后配置
+
+        CTk 初始化期间会切换 ttk 主题（clam），theme_use 会把之前
+        configure 过的样式全部清掉。中途设等于白设 —— 实测
+        style 名还在，但 rowheight/font 都查不到。
+        """
+        try:
+            st = ttk.Style()
+            st.configure("Import.Treeview", rowheight=26,
+                         font=("Consolas", 10))
+            self.import_tree.configure(style="Import.Treeview")
+        except Exception:
+            pass
 
     # =============== 拖拽导入 ===============
 
@@ -1052,6 +1073,10 @@ class DbcParserApp(_AppBase):
         self.msg_tree.tag_configure("sig", foreground="#7C8B9E")
         self.msg_tree.bind("<<TreeviewSelect>>", self._on_msg_select)
         self.msg_tree.bind("<Double-1>", self._on_tree_dbl)
+        # 树里既能选报文也能选信号，Ctrl+C / 右键都能复制名称
+        self.msg_tree.bind("<Control-c>", self._copy_tree_name)
+        self.msg_tree.bind("<Control-C>", self._copy_tree_name)
+        self.msg_tree.bind("<Button-3>", self._tree_menu)
         vsb = ttk.Scrollbar(lc, orient="vertical", command=self.msg_tree.yview)
         self.msg_tree.configure(yscrollcommand=vsb.set)
         self.msg_tree.pack(side="left", fill="both", expand=True)
@@ -1100,6 +1125,10 @@ class DbcParserApp(_AppBase):
         res.pack(fill="both", expand=True, pady=(6, 0))
         self.result_hdr = ctk.CTkLabel(res, text="解析结果", font=("Microsoft YaHei UI", 13, "bold"), anchor="w")
         self.result_hdr.pack(fill="x", padx=6, pady=(4, 2))
+        # 原始字节条：与监控页一致，选中信号时按 bit 精确高亮（亮黄）
+        self.raw_bar = BitHexBar(
+            res, height=30, placeholder="原始字节 —— 解析后显示")
+        self.raw_bar.pack(fill="x", padx=6, pady=(0, 2))
         rc = ctk.CTkFrame(res)
         rc.pack(fill="both", expand=True, padx=6, pady=(0, 6))
         self.result_tree = ttk.Treeview(rc, columns=("name", "value", "unit", "cmt"), show="headings", height=9)
@@ -1115,6 +1144,13 @@ class DbcParserApp(_AppBase):
         self.result_tree.configure(yscrollcommand=rv.set)
         self.result_tree.pack(side="left", fill="both", expand=True)
         rv.pack(side="right", fill="y")
+        # 信号名复制 / 位信息：Ctrl+C 只在表格有焦点时生效
+        self.result_tree.bind("<Control-c>", self._copy_result_sig)
+        self.result_tree.bind("<Control-C>", self._copy_result_sig)
+        self.result_tree.bind("<Button-3>", self._result_sig_menu)
+        self.result_tree.bind("<Motion>", self._on_result_motion)
+        self.result_tree.bind("<Leave>", self._on_result_leave)
+        self.result_tree.bind("<Double-1>", self._on_result_dbl)
 
         # ---- 下：日志导入 ----
         bot = ctk.CTkFrame(self.right_paned)
@@ -1168,6 +1204,11 @@ class DbcParserApp(_AppBase):
         # 上一轮保存的分栏位置在这里落地（延迟两拍，等 CTk 自己布局完）
         self._apply_layout()
 
+        # 列宽记忆：报文树（含 #0 树列）/ 解析结果 / 导入列表各记各的
+        for _t in (self.msg_tree, self.result_tree, self.import_tree):
+            _t.bind("<ButtonRelease-1>", self._on_col_moved)
+        self._apply_cols()
+
     def _build_tab_convert(self):
         tab = self.tabs.add("转换", "convert")
         ctk.CTkLabel(tab, text="CAN 日志格式转换", font=("Microsoft YaHei UI", 13, "bold")).pack(anchor="w", padx=8, pady=(8, 4))
@@ -1191,7 +1232,8 @@ class DbcParserApp(_AppBase):
         fmt_menu.pack(side="left", padx=4)
         self.conv_out_var = ctk.StringVar()
         ctk.CTkEntry(f2, textvariable=self.conv_out_var, width=350, placeholder_text="自动生成或手动指定").pack(side="left", padx=4, fill="x", expand=True)
-        ctk.CTkButton(f2, text="转换", width=60, command=self._conv_do).pack(side="left", padx=2)
+        self.btn_conv = ctk.CTkButton(f2, text="转换", width=60, command=self._conv_do)
+        self.btn_conv.pack(side="left", padx=2)
 
         # 日志
         self.conv_log = ctk.CTkTextbox(tab, height=200, font=("Consolas", 11))
@@ -1206,6 +1248,10 @@ class DbcParserApp(_AppBase):
         bar.pack_propagate(False)
         self.status_lbl = ctk.CTkLabel(bar, text="就绪", font=("Microsoft YaHei UI", 11), anchor="w")
         self.status_lbl.pack(side="left", padx=10)
+        # 中段：实时统计，只在监控页连上时有内容；数字用等宽，跳动时不晃眼
+        self.stat_lbl = ctk.CTkLabel(bar, text="", anchor="center",
+                                     font=("Consolas", 10), text_color="#8A97A6")
+        self.stat_lbl.pack(side="left", expand=True, padx=10)
         # 拖拽能力指示：打包后 tkdnd 若没加载成功，这里会显示「拖拽不可用」
         self.dnd_lbl = ctk.CTkLabel(bar, text="", anchor="e",
                                     font=("Microsoft YaHei UI", 10),
@@ -1214,6 +1260,97 @@ class DbcParserApp(_AppBase):
 
     def _status(self, text):
         self.status_lbl.configure(text=text)
+
+    def _tick_status(self):
+        """状态栏中段每秒刷新一次：监控页的统计同步到主窗口"""
+        try:
+            if hasattr(self, "live_tab"):
+                self.stat_lbl.configure(text=self.live_tab.stats_summary())
+        except Exception:
+            pass
+        try:
+            self.after(1000, self._tick_status)
+        except Exception:
+            pass
+
+    # =============== 快捷键 ===============
+
+    def _bind_keys(self):
+        self.bind_all("<Control-o>", lambda e: self._browse_dbc())
+        self.bind_all("<Control-f>", self._key_find)
+        self.bind_all("<Control-Key-1>", lambda e: self.tabs.set("解析"))
+        self.bind_all("<Control-t>", lambda e: self.tabs.set("转换"))
+        self.bind_all("<Control-m>", lambda e: self.tabs.set("监控"))
+        self.bind_all("<space>", self._key_space)
+        # 记录最后点击的控件：选中报文后焦点会被移到数据输入框，
+        # 靠控件级绑定已经收不到 Ctrl+C 了，必须按「最后点的是哪张表」分发
+        self.bind_all("<ButtonPress-1>", self._track_click, add="+")
+        self.bind_all("<Control-c>", self._on_ctrl_c, add="+")
+
+    def _track_click(self, event=None):
+        try:
+            self._last_click = event.widget
+        except Exception:
+            pass
+
+    def _on_ctrl_c(self, event=None):
+        """Ctrl+C 分发：最后点的是表格才复制表格内容，
+        点在输入框上就放行，让输入框自己复制"""
+        w = getattr(self, "_last_click", None)
+        if w is None:
+            return
+        try:
+            if w is self.msg_tree:
+                return self._copy_tree_name(event)
+            if w is self.result_tree:
+                return self._copy_result_sig(event)
+            if w is getattr(self, "import_tree", None):
+                return self._copy_import_row(event)
+        except Exception:
+            return
+        lt = getattr(self, "live_tab", None)
+        if lt is not None and w in (getattr(lt, "sig_tree", None),
+                                    getattr(lt, "msg_tree", None),
+                                    getattr(lt, "frame_tree", None)):
+            return lt.copy_from_tree(w)
+
+    def _copy_import_row(self, event=None):
+        sel = self.import_tree.selection()
+        if not sel:
+            return "break"
+        try:
+            vals = self.import_tree.item(sel[0], "values")
+            self.clipboard_clear()
+            self.clipboard_append("\t".join(str(v) for v in vals))
+            self._status("已复制整行")
+        except Exception:
+            pass
+        return "break"
+
+    def _key_find(self, event=None):
+        self.tabs.set("解析")
+        try:
+            self.search_entry.focus_set()
+            self.search_entry.select_range(0, "end")
+        except Exception:
+            pass
+        return "break"
+
+    def _key_space(self, event=None):
+        """空格暂停/继续，只在监控页生效；焦点在输入框里时让给输入"""
+        w = getattr(event, "widget", None)
+        try:
+            if w is not None and w.winfo_class() in (
+                    "Entry", "Text", "TEntry", "TCombobox", "Spinbox"):
+                return
+        except Exception:
+            pass
+        try:
+            if self.tabs.get() == "监控" and hasattr(self, "live_tab"):
+                self.live_tab._toggle_pause()
+                return "break"
+        except Exception:
+            pass
 
     # =============== DBC 加载 ===============
 
@@ -1385,6 +1522,56 @@ class DbcParserApp(_AppBase):
             self._layout_job = self.after(400, self._save_layout)
         except Exception:
             self._layout_job = None
+
+    # ---------- 列宽记忆 ----------
+
+    def _col_widgets(self):
+        out = []
+        for name in ("msg_tree", "result_tree", "import_tree"):
+            t = getattr(self, name, None)
+            if t is not None:
+                out.append((name, t))
+        return out
+
+    def _save_cols(self):
+        """只记列宽，存进 layout.cols_parse"""
+        cfg = self._cfg_all()
+        lay = cfg.get("layout")
+        if not isinstance(lay, dict):
+            lay = {}
+        data = {}
+        for name, tree in self._col_widgets():
+            d = {}
+            try:
+                d["#0"] = int(tree.column("#0", "width"))
+            except Exception:
+                pass
+            for c in tree["columns"]:
+                d[c] = int(tree.column(c, "width"))
+            data[name] = d
+        lay["cols_parse"] = data
+        cfg["layout"] = lay
+        self._write_cfg(cfg)
+
+    def _apply_cols(self):
+        data = (self._cfg_all().get("layout") or {}).get("cols_parse")
+        if not isinstance(data, dict):
+            return
+        for name, tree in self._col_widgets():
+            for c, w in (data.get(name) or {}).items():
+                try:
+                    tree.column(c, width=int(w))
+                except Exception:
+                    pass
+
+    def _on_col_moved(self, _event=None):
+        job = getattr(self, "_cols_job", None)
+        if job:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+        self._cols_job = self.after(500, self._save_cols)
 
     def _reset_layout(self):
         """恢复默认分栏，并只清掉本窗口的存档"""
@@ -1579,21 +1766,241 @@ class DbcParserApp(_AppBase):
 
     def _show_result(self, msg, mid, data):
         self.result_tree.delete(*self.result_tree.get_children())
+        self.last_mid = mid
+        self._result_raws = {}          # 信号名 -> 原始值，位信息提示里显示枚举
         hex_str = data.hex().upper()
         self.result_hdr.configure(text=f"解析结果 — {msg['name']}  (ID=0x{mid:X}, {len(data)}B: {hex_str})")
+        try:
+            self.raw_bar.set_text(" ".join(f"{b:02X}" for b in data))
+        except Exception:
+            pass
         if not msg["signals"]:
             self.result_tree.insert("", "end", values=("(无信号定义—诊断/CCP 透传报文)", "", "", ""))
             return
         cm_map = {c["sig"]: c["text"] for c in self.comments if c["mid"] == mid}
         shown = 0
         for sig, raw, phys in decode_message(data, msg):
+            self._result_raws[sig["name"]] = raw
             disp = int(round(phys)) if abs(phys - round(phys)) < 1e-9 else round(phys, 3)
             vt = self.val_tables.get((mid, sig["name"]))
             en = f" [{vt[raw]}]" if vt and raw in vt else ""
-            self.result_tree.insert("", "end", values=(sig["name"], str(disp) + en, sig["unit"], cm_map.get(sig["name"], "")))
+            # iid 用信号名：右键/复制/悬停都靠它取定义；重名或空名兜底加序号
+            iid = sig["name"] or f"sig{shown}"
+            if self.result_tree.exists(iid):
+                iid = f"{iid}#{shown}"
+            self.result_tree.insert("", "end", iid=iid,
+                                    values=(sig["name"], str(disp) + en, sig["unit"], cm_map.get(sig["name"], "")))
             shown += 1
         if shown == 0:
             self.result_tree.insert("", "end", values=("(当前数据下无有效信号)", "", "", ""))
+
+    # ---------- 信号名复制 / 位信息 ----------
+
+    def _tree_selected_name(self):
+        sel = self.msg_tree.selection()
+        if not sel:
+            return None
+        try:
+            vals = self.msg_tree.item(sel[0], "values")
+            return str(vals[1]).strip() if len(vals) > 1 else None
+        except Exception:
+            return None
+
+    def _copy_tree_name(self, event=None):
+        """复制报文树里选中的名称（报文名或信号名）"""
+        name = self._tree_selected_name()
+        if not name:
+            return "break"
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(name)
+            self._status(f"已复制：{name}")
+        except Exception:
+            pass
+        return "break"
+
+    def _copy_tree_id(self):
+        sel = self.msg_tree.selection()
+        if not sel:
+            return
+        try:
+            iid = sel[0]
+            # 信号行 iid 形如 s:<mid>:<idx>，报文行是纯数字
+            mid = int(iid.split(":")[1]) if iid.startswith("s:") else int(iid)
+            txt = f"0x{mid:X}"
+            self.clipboard_clear()
+            self.clipboard_append(txt)
+            self._status(f"已复制：{txt}")
+        except Exception as e:
+            self._status(f"复制失败：{e}")
+
+    def _tree_menu(self, event):
+        iid = self.msg_tree.identify_row(event.y)
+        if not iid:
+            return
+        self.msg_tree.selection_set(iid)
+        name = self._tree_selected_name() or ""
+        m = tk.Menu(self, tearoff=0)
+        m.add_command(label=f"复制名称  {name}", command=self._copy_tree_name)
+        m.add_command(label="复制报文 ID", command=self._copy_tree_id)
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            m.grab_release()
+
+    def _copy_result_sig(self, event=None):
+        """复制信号名。绑在 result_tree 上：只有表格有焦点才触发，
+        输入框里的 Ctrl+C 仍归输入框自己"""
+        sel = self.result_tree.selection()
+        if not sel:
+            return "break"
+        name = self.result_tree.item(sel[0], "values")[0]
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(name)
+            self._status(f"已复制信号名：{name}")
+        except Exception:
+            pass
+        return "break"
+
+    def _result_sig_menu(self, event):
+        iid = self.result_tree.identify_row(event.y)
+        if not iid:
+            return
+        self.result_tree.selection_set(iid)
+        name = self.result_tree.item(iid, "values")[0]
+        m = tk.Menu(self, tearoff=0)
+        m.add_command(label=f"复制信号名  {name}", command=self._copy_result_sig)
+        m.add_command(label="查看位信息", command=lambda: self._show_result_tip(name))
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            m.grab_release()
+
+    def _result_sig_meta(self, name):
+        mid = getattr(self, "last_mid", None)
+        msg = self.messages.get(mid) if mid is not None else None
+        for s in (msg or {}).get("signals", []):
+            if s["name"] == name:
+                return s
+        return None
+
+    @staticmethod
+    def _sig_byte_span(sig):
+        """信号覆盖的字节范围（含端点）
+
+        Intel 的 start_bit 是 LSB，直接按位算；Motorola 的 start_bit 是 MSB，
+        按锯齿推进取覆盖字节，与 extract_raw 的位序保持一致。
+        """
+        start, length = sig["start_bit"], sig["length"]
+        if sig["byte_order"] == 1:
+            return start // 8, (start + length - 1) // 8
+        bits, bp = [], start
+        for _ in range(length):
+            bits.append(bp)
+            bp = bp + 15 if bp % 8 == 0 else bp - 1
+        return min(b // 8 for b in bits), max(b // 8 for b in bits)
+
+    def _sig_info_lines(self, sig, mid, raw=None):
+        """位信息提示的正文：几何信息 + 当前值枚举 + 注释。"""
+        bo = "Intel（小端）" if sig["byte_order"] == 1 else "Motorola（大端）"
+        lo, hi = self._sig_byte_span(sig)
+        unit = f"  [{sig['unit']}]" if sig.get("unit") else ""
+        lines = [str(sig["name"]),
+                 f"起始位 {sig['start_bit']} · 长度 {sig['length']} bit · {bo}",
+                 f"覆盖字节 {lo}–{hi}（{hi - lo + 1} 字节）",
+                 f"公式：raw × {sig['factor']:g} + ({sig['offset']:g}){unit}"]
+        if raw is not None:
+            vt = self.val_tables.get((mid, sig["name"])) if mid is not None else None
+            if vt and raw in vt:
+                lines.append(f"当前值：raw={raw} → {vt[raw]}")
+            else:
+                lines.append(f"当前值：raw={raw}")
+        cmt = next((c["text"] for c in self.comments
+                    if c["mid"] == mid and c["sig"] == sig["name"]), None)
+        if cmt:
+            lines.append(f"注释：{cmt}")
+        return lines
+
+    def _result_tip_text(self, sig):
+        raw = (getattr(self, "_result_raws", None) or {}).get(sig["name"])
+        return "\n".join(self._sig_info_lines(
+            sig, getattr(self, "last_mid", None), raw))
+
+    def _on_result_motion(self, event):
+        iid = self.result_tree.identify_row(event.y)
+        if iid == getattr(self, "_result_hover", None):
+            return
+        self._result_hover = iid
+        self._hide_result_tip()
+        if iid:
+            x, y = event.x_root + 14, event.y_root + 18
+            self.after(450, lambda: self._maybe_result_tip(iid, x, y))
+
+    def _maybe_result_tip(self, iid, x, y):
+        if getattr(self, "_result_hover", None) != iid:
+            return
+        try:
+            name = self.result_tree.item(iid, "values")[0]
+        except Exception:
+            return
+        self._show_result_tip(name, x, y)
+
+    def _on_result_leave(self, event=None):
+        self._result_hover = None
+        self._hide_result_tip()
+
+    def _on_result_dbl(self, event):
+        iid = self.result_tree.identify_row(event.y)
+        if not iid:
+            return
+        try:
+            name = self.result_tree.item(iid, "values")[0]
+        except Exception:
+            return
+        self._show_result_tip(name, event.x_root + 14, event.y_root + 18)
+
+    def _show_result_tip(self, name, x=None, y=None):
+        sig = self._result_sig_meta(name)
+        if not sig:
+            self._status(f"{name}：当前报文里没有它的定义")
+            return
+        self._hide_result_tip()
+        if x is None:
+            x, y = self.winfo_pointerx() + 16, self.winfo_pointery() + 18
+        tip = tk.Toplevel(self)
+        tip.wm_overrideredirect(True)
+        try:
+            tip.attributes("-topmost", True)
+        except Exception:
+            pass
+        tip.geometry(f"+{x}+{y}")
+        tk.Label(tip, text=self._result_tip_text(sig), justify="left",
+                 bg="#2B3440", fg="#DCE3EA", font=("Consolas", 10),
+                 padx=10, pady=8, relief="solid", bd=1).pack()
+        self._result_tip = tip
+        self._highlight_result_bytes(sig)
+
+    def _hide_result_tip(self):
+        t = getattr(self, "_result_tip", None)
+        if t is not None:
+            try:
+                t.destroy()
+            except Exception:
+                pass
+            self._result_tip = None
+            # 只在收起提示时清掉位高亮，避免干扰用户手动选中复制
+            try:
+                self.raw_bar.clear_highlight()
+            except Exception:
+                pass
+
+    def _highlight_result_bytes(self, sig):
+        """把信号覆盖的 bit 精确填成亮黄，同时给字节范围铺浅黄底。"""
+        try:
+            self.raw_bar.highlight_bits(sig_bit_pairs(sig))
+        except Exception:
+            pass
 
     def _clear_input(self):
         self.id_var.set(""); self.data_var.set(""); self.complete_lbl.configure(text="")
@@ -1687,6 +2094,40 @@ class DbcParserApp(_AppBase):
             self.import_tree.insert("", "end", iid=str(i), values=(
                 i+1, f"{ts:.4f}", f"0x{aid:X}", "29" if ext else "11", len(data), data.hex().upper()))
         self.import_count_lbl.configure(text=f"共 {len(self.imported_records)} 条记录")
+        self._autofit_import()
+
+    def _autofit_import(self):
+        """导入后按内容自适应列宽
+
+        抽样前 300 行，几万帧也不卡；每列取「表头 / 内容」较大者 + 内边距。
+        data 列封顶 620px：FD 帧的 hex 有 96 字符，全铺开会把窗口撑爆，
+        超出的部分照样能拖宽看全。适配后列宽固定（stretch=False），
+        用户手动拖动的结果不会被窗口缩放打乱。
+        """
+        tree = self.import_tree
+        rows = tree.get_children()
+        if not rows:
+            return
+        try:
+            from tkinter import font as tkfont
+            f = tkfont.Font(family="Consolas", size=10)
+        except Exception:
+            return
+        pad = 24
+        caps = {"idx": 70, "ts": 140, "id": 110,
+                "ext": 80, "len": 80, "data": 620}
+        for col in tree["columns"]:
+            try:
+                w = f.measure(str(tree.heading(col, "text"))) + pad
+            except Exception:
+                w = 60
+            for iid in rows[:300]:
+                try:
+                    w = max(w, f.measure(str(tree.set(iid, col))) + pad)
+                except Exception:
+                    pass
+            tree.column(col, width=min(max(int(w), 50), caps.get(col, 220)),
+                        stretch=False)
 
     def _on_import_select(self, event):
         """单击导入记录 → 弹出解析结果窗口"""
@@ -1739,6 +2180,68 @@ class DbcParserApp(_AppBase):
         except Exception:
             pass
 
+    def _popup_sig_hide(self, popup, hex_entry):
+        """收起弹窗里的位信息提示，并清掉位高亮"""
+        t = getattr(popup, "_sig_tip", None)
+        if t is not None:
+            try:
+                t.destroy()
+            except Exception:
+                pass
+            popup._sig_tip = None
+            try:
+                hex_entry.clear_highlight()
+            except Exception:
+                pass
+
+    def _popup_sig_tip(self, popup, hex_entry, msg, name, x=None, y=None):
+        """弹窗内悬停/双击信号名：显示位信息并高亮对应字节"""
+        sig = None
+        for s in msg.get("signals", []):
+            if s["name"] == name:
+                sig = s
+                break
+        if sig is None:
+            self._status(f"{name}：当前报文里没有它的定义")
+            return
+        self._popup_sig_hide(popup, hex_entry)
+        if x is None:
+            x, y = self.winfo_pointerx() + 16, self.winfo_pointery() + 18
+        tip = tk.Toplevel(popup)
+        tip.wm_overrideredirect(True)
+        try:
+            tip.attributes("-topmost", True)
+        except Exception:
+            pass
+        tip.geometry(f"+{x}+{y}")
+        # 当前值：弹窗里直接拿这帧数据算，不依赖解析页的 last_mid
+        raw = None
+        data = getattr(popup, "_data", None)
+        if data is not None:
+            try:
+                raw = extract_raw(data, sig)
+            except Exception:
+                raw = None
+        mid = getattr(popup, "_mid", None)
+        txt = "\n".join(self._sig_info_lines(sig, mid, raw))
+        tk.Label(tip, text=txt, justify="left",
+                 bg="#2B3440", fg="#DCE3EA", font=("Consolas", 10),
+                 padx=10, pady=8, relief="solid", bd=1).pack()
+        popup._sig_tip = tip
+        try:
+            hex_entry.highlight_bits(sig_bit_pairs(sig))
+        except Exception:
+            pass
+
+    def _popup_sig_maybe(self, popup, tree, hex_entry, msg, iid, x, y):
+        if getattr(popup, "_hover", None) != iid:
+            return
+        try:
+            name = tree.item(iid, "values")[0]
+        except Exception:
+            return
+        self._popup_sig_tip(popup, hex_entry, msg, name, x, y)
+
     def _show_parse_popup(self, mid, data):
         """在新窗口中显示解析结果，可复用窗口"""
         if mid not in self.messages:
@@ -1765,6 +2268,10 @@ class DbcParserApp(_AppBase):
             # 关闭时清理引用
             popup.protocol("WM_DELETE_WINDOW", lambda: self._popup.destroy() if hasattr(self, '_popup') else None)
 
+        # 位信息提示要按「这个弹窗」的报文和这一帧数据算当前值
+        popup._mid = mid
+        popup._data = data
+
         # 标题
         title = ctk.CTkLabel(popup, text=f"{msg['name']}  (ID=0x{mid:X}, {len(data)}B: {hex_str})",
                              font=("Microsoft YaHei UI", 14, "bold"), anchor="w")
@@ -1772,6 +2279,11 @@ class DbcParserApp(_AppBase):
 
         # 分隔线
         ctk.CTkLabel(popup, text="", height=2).pack(fill="x", padx=12, pady=2)
+
+        # 原始字节条：悬停信号名时按 bit 高亮它覆盖的位置
+        hex_entry = BitHexBar(popup, height=30, placeholder="原始字节")
+        hex_entry.pack(fill="x", padx=12, pady=(2, 4))
+        hex_entry.set_text(" ".join(f"{b:02X}" for b in data))
 
         # 信号表格
         container = ctk.CTkFrame(popup)
@@ -1791,6 +2303,82 @@ class DbcParserApp(_AppBase):
         tree.configure(yscrollcommand=vsb.set)
         tree.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
+
+        # 弹窗表格同样支持复制：Ctrl+C 取信号名，右键还能复制整行
+        def _copy_popup_name(event=None):
+            sel = tree.selection()
+            if not sel:
+                return "break"
+            try:
+                name = tree.item(sel[0], "values")[0]
+                popup.clipboard_clear()
+                popup.clipboard_append(str(name))
+                self._status(f"已复制信号名：{name}")
+            except Exception:
+                pass
+            return "break"
+
+        def _copy_popup_row():
+            sel = tree.selection()
+            if not sel:
+                return
+            try:
+                vals = tree.item(sel[0], "values")
+                popup.clipboard_clear()
+                popup.clipboard_append("\t".join(str(v) for v in vals))
+                self._status("已复制整行")
+            except Exception:
+                pass
+
+        def _popup_menu(event):
+            iid = tree.identify_row(event.y)
+            if not iid:
+                return
+            tree.selection_set(iid)
+            m = tk.Menu(popup, tearoff=0)
+            m.add_command(label="复制信号名", command=_copy_popup_name)
+            m.add_command(label="复制整行", command=_copy_popup_row)
+            try:
+                m.tk_popup(event.x_root, event.y_root)
+            finally:
+                m.grab_release()
+
+        tree.bind("<Control-c>", _copy_popup_name)
+        tree.bind("<Control-C>", _copy_popup_name)
+        tree.bind("<Button-3>", _popup_menu)
+
+        # 位信息：悬停 450ms 或双击弹出，同时高亮对应字节
+        popup._hover = None
+
+        def _on_pmotion(event):
+            iid = tree.identify_row(event.y)
+            if iid == popup._hover:
+                return
+            popup._hover = iid
+            self._popup_sig_hide(popup, hex_entry)
+            if iid:
+                x, y = event.x_root + 14, event.y_root + 18
+                popup.after(450, lambda: self._popup_sig_maybe(
+                    popup, tree, hex_entry, msg, iid, x, y))
+
+        def _on_pleave(event=None):
+            popup._hover = None
+            self._popup_sig_hide(popup, hex_entry)
+
+        def _on_pdbl(event):
+            iid = tree.identify_row(event.y)
+            if not iid:
+                return
+            try:
+                name = tree.item(iid, "values")[0]
+            except Exception:
+                return
+            self._popup_sig_tip(popup, hex_entry, msg, name,
+                                event.x_root + 14, event.y_root + 18)
+
+        tree.bind("<Motion>", _on_pmotion)
+        tree.bind("<Leave>", _on_pleave)
+        tree.bind("<Double-1>", _on_pdbl)
 
         if not msg["signals"]:
             tree.insert("", "end", values=("(无信号定义—诊断/CCP 透传报文)", "", "", ""))
@@ -1866,8 +2454,22 @@ class DbcParserApp(_AppBase):
                 out = str(p.with_suffix(f".{fmt}"))
         self.conv_out_var.set(out)
         self._conv_log(f"正在转换: {inp} → {out} ...")
-        self.update_idletasks()
-        ok, msg = convert_log(inp, out, fmt)
+        # 忙碌态：转换是同步的，按钮不禁用会被连点触发多次；
+        # 完成或异常都要恢复，所以放在 finally 里
+        try:
+            self.btn_conv.configure(state="disabled", text="转换中…")
+            self.update_idletasks()
+        except Exception:
+            pass
+        try:
+            ok, msg = convert_log(inp, out, fmt)
+        except Exception as e:
+            ok, msg = False, f"!! 转换失败：{e}"
+        finally:
+            try:
+                self.btn_conv.configure(state="normal", text="转换")
+            except Exception:
+                pass
         self._conv_log(msg)
         self._status(msg)
 

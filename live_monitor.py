@@ -24,6 +24,8 @@ import customtkinter as ctk
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
+from hex_bar import BitHexBar, sig_bit_pairs
+
 try:
     import can
     HAS_CAN = True
@@ -935,6 +937,9 @@ class LiveTab(ctk.CTkFrame):
         self.tp_listeners = []
         self.tx_stats = {}            # 已发送报文：mid -> {count, last_data}
         self.selected_tx = False
+        self._auto_scroll = True      # 逐帧视图是否跟随最新帧
+        self._sig_vals = {}           # 信号名 -> 上次显示值，用于变化高亮
+        self._sig_raws = {}           # 信号名 -> 最近一帧原始值，位信息提示用
         self.recorder = None
         self.read_only = False
         self.pcan_cfg = pc.CanConfig() if HAS_PCAN_CFG else None
@@ -1133,10 +1138,10 @@ class LiveTab(ctk.CTkFrame):
         self.sig_meta.pack(side="left", padx=(8, 0))
 
         # 原始报文字节：核对解析是否正确时，整帧一眼看全
-        # 用 Entry 而不是 Label，方便选中复制到别处比对
-        self.raw_bar = ctk.CTkEntry(
-            right, height=30, font=("Consolas", 12),
-            placeholder_text="原始字节 —— 选中报文后显示最近一帧")
+        # Canvas 自绘，信号悬停时能精确到 bit 填亮黄；仍支持选中复制
+        self.raw_bar = BitHexBar(
+            right, height=30,
+            placeholder="原始字节 —— 选中报文后显示最近一帧")
         self.raw_bar.pack(fill="x", padx=10, pady=(0, 6))
 
         rc = ctk.CTkFrame(right, fg_color="transparent")
@@ -1157,10 +1162,23 @@ class LiveTab(ctk.CTkFrame):
         self.sig_tree.pack(side="left", fill="both", expand=True)
         rv.pack(side="right", fill="y")
         self.sig_tree.tag_configure("alt", background=c["row_alt"])
+        self.sig_tree.tag_configure("chg", background="#2E4A34")
+        # 信号名：Ctrl+C 复制（只在表格有焦点时生效，不抢输入框）、
+        # 右键菜单、悬停看位信息并高亮原始字节
+        self.sig_tree.bind("<Control-c>", self._copy_sig_name)
+        self.sig_tree.bind("<Button-3>", self._sig_menu)
+        self.sig_tree.bind("<Motion>", self._on_sig_motion)
+        self.sig_tree.bind("<Leave>", self._on_sig_leave)
+        self.sig_tree.bind("<Double-1>", self._on_sig_dbl)
 
         # ---------- 状态栏 ----------
         self.status = self._label(self, "未连接", size=11)
         self.status.pack(fill="x", padx=14, pady=(0, 8))
+
+        # 列宽记忆：拖一下列分隔线就记住，重启不走样
+        for _n, _t in self._tree_widgets():
+            _t.bind("<ButtonRelease-1>", self._on_col_moved)
+        self._apply_cols()
 
     # ---------------- 交互 ----------------
 
@@ -1526,6 +1544,55 @@ class LiveTab(ctk.CTkFrame):
             self.frame_count_lbl.configure(text="0 帧")
         self._say("已清空")
 
+    # ---------------- 列宽记忆 ----------------
+
+    def _tree_widgets(self):
+        out = []
+        for name in ("msg_tree", "sig_tree", "frame_tree"):
+            t = getattr(self, name, None)
+            if t is not None:
+                out.append((name, t))
+        return out
+
+    def _save_cols(self):
+        try:
+            data = {}
+            for name, tree in self._tree_widgets():
+                data[name] = {c: int(tree.column(c, "width"))
+                              for c in tree["columns"] if c != "_f"}
+            save_layout("cols_live", data)
+        except Exception:
+            pass
+
+    def _apply_cols(self):
+        try:
+            data = load_layout("cols_live")
+            for name, tree in self._tree_widgets():
+                for c, w in (data.get(name) or {}).items():
+                    try:
+                        tree.column(c, width=int(w))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    def _on_col_moved(self, _event=None):
+        job = getattr(self, "_cols_job", None)
+        if job:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+        self._cols_job = self.after(500, self._save_cols)
+
+    def stats_summary(self):
+        """给主窗口状态栏中段用的一行统计"""
+        st = self.monitor
+        bits = [f"{len(st.msgs)} 种", f"{st.total} 帧", f"{st.fps:.0f} fps"]
+        if st.dropped:
+            bits.append(f"丢 {st.dropped}")
+        return " · ".join(bits)
+
     # ---------------- 刷新 ----------------
 
     # ---------------- 逐帧视图 ----------------
@@ -1543,6 +1610,12 @@ class LiveTab(ctk.CTkFrame):
             head, text="0 帧", anchor="w",
             font=("Microsoft YaHei UI", 11), text_color=c["muted"])
         self.frame_count_lbl.pack(side="left")
+        # 用户手动往上翻时暂停跟随，浮出这个按钮；滚回底部或点一下恢复
+        self.btn_bottom = ctk.CTkButton(
+            head, text="↓ 回到底部", width=96, height=24,
+            fg_color=c["accent"], hover_color="#2A6FA8",
+            font=("Microsoft YaHei UI", 10),
+            command=self._back_to_bottom)
         ctk.CTkLabel(head, text="按到达顺序，最多保留最近 800 帧；切到本视图后开始记录",
                      anchor="w", font=("Microsoft YaHei UI", 10),
                      text_color=c["muted"]).pack(side="left", padx=(10, 0))
@@ -1568,6 +1641,7 @@ class LiveTab(ctk.CTkFrame):
                              padx=(6, 0), pady=6)
         sv.pack(side="right", fill="y", pady=6, padx=(0, 6))
         self.frame_tree.tag_configure("alt", background=c["row_alt"])
+        self.frame_tree.bind("<MouseWheel>", self._on_frame_wheel)
         return fb
 
     def _switch_view(self, mode):
@@ -1587,6 +1661,8 @@ class LiveTab(ctk.CTkFrame):
             self.btn_agg.configure(fg_color=c["neutral"], hover_color="#6B6B6B")
             self.btn_frames.configure(fg_color=c["accent"], hover_color="#2A6FA8")
             self.view_hint.configure(text="每帧一行，按到达顺序显示")
+            self._auto_scroll = True
+            self._update_bottom_btn()
             self._refresh_frames(force=True)
 
     def _refresh_frames(self, force=False):
@@ -1623,10 +1699,38 @@ class LiveTab(ctk.CTkFrame):
         if over > 0:
             tree.delete(*kids[:over])
             kids = tree.get_children()
-        if kids:
+        if kids and getattr(self, "_auto_scroll", True):
             tree.see(kids[-1])
         try:
             self.frame_count_lbl.configure(text=f"{len(kids)} 帧")
+        except Exception:
+            pass
+
+    def _on_frame_wheel(self, event):
+        """向上翻看时暂停自动跟随；滚回底部自动恢复"""
+        try:
+            _, last = self.frame_tree.yview()
+            self._auto_scroll = last >= 0.999
+            self._update_bottom_btn()
+        except Exception:
+            pass
+
+    def _back_to_bottom(self):
+        self._auto_scroll = True
+        try:
+            kids = self.frame_tree.get_children()
+            if kids:
+                self.frame_tree.see(kids[-1])
+        except Exception:
+            pass
+        self._update_bottom_btn()
+
+    def _update_bottom_btn(self):
+        try:
+            if getattr(self, "_auto_scroll", True):
+                self.btn_bottom.pack_forget()
+            else:
+                self.btn_bottom.pack(side="right")
         except Exception:
             pass
 
@@ -1689,6 +1793,9 @@ class LiveTab(ctk.CTkFrame):
         self.after(100, self._tick)
 
     def _update_status(self):
+        # 临时提示（如「已复制信号名」）2 秒内不被周期刷新盖掉
+        if time.time() < getattr(self, "_say_until", 0):
+            return
         st = self.monitor
         bits = []
         if self.running and self.src is not None:
@@ -1798,8 +1905,9 @@ class LiveTab(ctk.CTkFrame):
             self.selected = None
             self.selected_tx = False
         self.sig_tree.delete(*self.sig_tree.get_children())
+        self._sig_raws = {}
         try:
-            self.raw_bar.delete(0, "end")
+            self.raw_bar.set_text("")
         except Exception:
             pass
 
@@ -1820,8 +1928,13 @@ class LiveTab(ctk.CTkFrame):
         self.sig_meta.configure(text=f"0x{mid:X} · {len(data)} B")
         # 整帧原始字节，完整显示不截断（CAN FD 64 字节也能看全）
         try:
-            self.raw_bar.delete(0, "end")
-            self.raw_bar.insert(0, " ".join(f"{b:02X}" for b in data))
+            txt = " ".join(f"{b:02X}" for b in data)
+            # 内容没变就不重写：重绘会清掉位高亮，而高亮正是悬停时在看的
+            if self.raw_bar.get() != txt:
+                self.raw_bar.set_text(txt)
+            # 提示窗开着时，把位高亮重新套上（数据刷新后要按新帧重算）
+            if getattr(self, "_tip", None) is not None and getattr(self, "_tip_sig", None):
+                self._highlight_sig_bytes(self._tip_sig)
         except Exception:
             pass
 
@@ -1831,14 +1944,19 @@ class LiveTab(ctk.CTkFrame):
 
         for idx, (sig, raw, phys) in enumerate(rows):
             iid = sig["name"]
+            self._sig_raws[iid] = raw
             disp = int(round(phys)) if abs(phys - round(phys)) < 1e-9 else round(phys, 3)
             vt = vt_all.get((mid, sig["name"]))
             en = f" {vt[raw]}" if vt and raw in vt else ""
             vals = (sig["name"], raw, f"{disp}{en}", sig["unit"], "")
+            prev = self._sig_vals.get(iid)
+            self._sig_vals[iid] = vals[2]
             if tree.exists(iid):
                 cur = tree.item(iid, "values")
                 if tuple(str(x) for x in cur) != tuple(str(x) for x in vals):
                     tree.item(iid, values=vals)
+                    if prev is not None and prev != vals[2]:
+                        self._flash_row(iid)
             else:
                 tree.insert("", "end", iid=iid, values=vals,
                             tags=("alt",) if idx % 2 else ())
@@ -1849,7 +1967,236 @@ class LiveTab(ctk.CTkFrame):
             if iid not in keep:
                 tree.delete(iid)
 
+    def _flash_row(self, iid):
+        """值变化时背景闪 220ms —— 动的是状态，不是装饰
+
+        信号表几十行，靠肉眼看数字变没变很费劲；闪一下能直接定位到刚变的行。
+        """
+        try:
+            self.sig_tree.item(iid, tags=("chg",))
+            jobs = getattr(self, "_flash_jobs", None)
+            if jobs is None:
+                jobs = self._flash_jobs = {}
+            old = jobs.get(iid)
+            if old:
+                try:
+                    self.after_cancel(old)
+                except Exception:
+                    pass
+            jobs[iid] = self.after(220, lambda: self._unflash(iid))
+        except Exception:
+            pass
+
+    def _unflash(self, iid):
+        try:
+            if self.sig_tree.exists(iid):
+                self.sig_tree.item(iid, tags=())
+        except Exception:
+            pass
+        jobs = getattr(self, "_flash_jobs", None)
+        if jobs:
+            jobs.pop(iid, None)
+
+    # ---------------- 信号名复制 / 位信息 ----------------
+
+    def _selected_sig_name(self):
+        sel = self.sig_tree.selection()
+        if not sel:
+            return None
+        try:
+            return self.sig_tree.item(sel[0], "values")[0]
+        except Exception:
+            return None
+
+    def _copy_sig_name(self, event=None):
+        """复制信号名。绑在 sig_tree 上：只有表格有焦点才会触发，
+        输入框里的 Ctrl+C 仍归输入框自己"""
+        name = self._selected_sig_name()
+        if not name:
+            return "break"
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(name)
+            self._say(f"已复制信号名：{name}")
+        except Exception:
+            pass
+        return "break"
+
+    def copy_from_tree(self, w):
+        """主窗口 Ctrl+C 分发入口：按最后点击的表格复制对应内容"""
+        if w is self.sig_tree:
+            return self._copy_sig_name()
+        if w is self.msg_tree:
+            sel = self.msg_tree.selection()
+            if sel:
+                try:
+                    vals = self.msg_tree.item(sel[0], "values")
+                    name = str(vals[1]).strip() if len(vals) > 1 else ""
+                    if name:
+                        self.clipboard_clear()
+                        self.clipboard_append(name)
+                        self._say(f"已复制：{name}")
+                except Exception:
+                    pass
+            return "break"
+        if w is self.frame_tree:
+            sel = self.frame_tree.selection()
+            if sel:
+                try:
+                    vals = self.frame_tree.item(sel[0], "values")
+                    self.clipboard_clear()
+                    self.clipboard_append("\t".join(str(v) for v in vals))
+                    self._say("已复制整行")
+                except Exception:
+                    pass
+            return "break"
+        return None
+
+    def _sig_menu(self, event):
+        iid = self.sig_tree.identify_row(event.y)
+        if not iid:
+            return
+        self.sig_tree.selection_set(iid)
+        name = self.sig_tree.item(iid, "values")[0]
+        m = tk.Menu(self, tearoff=0)
+        m.add_command(label=f"复制信号名  {name}",
+                      command=lambda: self._copy_sig_name())
+        m.add_command(label="查看位信息",
+                      command=lambda: self._show_sig_tip(name))
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            m.grab_release()
+
+    def _sig_meta(self, name):
+        mid = getattr(self, "selected", None)
+        msg = self.messages.get(mid) if mid is not None else None
+        if not msg:
+            return None
+        for s in msg.get("signals", []):
+            if s["name"] == name:
+                return s
+        return None
+
+    @staticmethod
+    def _sig_byte_span(sig):
+        """信号覆盖的字节范围（含端点）
+
+        Intel 的 start_bit 是 LSB，直接按位算；Motorola 的 start_bit 是 MSB，
+        按锯齿推进取覆盖字节，和 extract_raw 的位序保持一致。
+        """
+        start, length = sig["start_bit"], sig["length"]
+        if sig["byte_order"] == 1:
+            return start // 8, (start + length - 1) // 8
+        bits, bp = [], start
+        for _ in range(length):
+            bits.append(bp)
+            bp = bp + 15 if bp % 8 == 0 else bp - 1
+        return min(b // 8 for b in bits), max(b // 8 for b in bits)
+
+    def _sig_tip_text(self, sig):
+        bo = "Intel（小端）" if sig["byte_order"] == 1 else "Motorola（大端）"
+        lo, hi = self._sig_byte_span(sig)
+        unit = f"  [{sig['unit']}]" if sig.get("unit") else ""
+        lines = [str(sig["name"]),
+                 f"起始位 {sig['start_bit']} · 长度 {sig['length']} bit · {bo}",
+                 f"覆盖字节 {lo}–{hi}（{hi - lo + 1} 字节）",
+                 f"公式：raw × {sig['factor']:g} + ({sig['offset']:g}){unit}"]
+        raw = (getattr(self, "_sig_raws", None) or {}).get(sig["name"])
+        mid = getattr(self, "selected", None)
+        if raw is not None:
+            vt = self.val_tables.get((mid, sig["name"]))
+            if vt and raw in vt:
+                lines.append(f"当前值：raw={raw} → {vt[raw]}")
+            else:
+                lines.append(f"当前值：raw={raw}")
+        cmts = getattr(self.app, "comments", []) or []
+        cmt = next((c["text"] for c in cmts
+                    if c["mid"] == mid and c["sig"] == sig["name"]), None)
+        if cmt:
+            lines.append(f"注释：{cmt}")
+        return "\n".join(lines)
+
+    def _on_sig_motion(self, event):
+        iid = self.sig_tree.identify_row(event.y)
+        if iid == getattr(self, "_hover_iid", None):
+            return
+        self._hover_iid = iid
+        self._hide_tip()
+        if iid:
+            x, y = event.x_root + 14, event.y_root + 18
+            self.after(450, lambda: self._maybe_sig_tip(iid, x, y))
+
+    def _maybe_sig_tip(self, iid, x, y):
+        if getattr(self, "_hover_iid", None) != iid:
+            return
+        try:
+            name = self.sig_tree.item(iid, "values")[0]
+        except Exception:
+            return
+        self._show_sig_tip(name, x, y)
+
+    def _on_sig_leave(self, event=None):
+        self._hover_iid = None
+        self._hide_tip()
+
+    def _on_sig_dbl(self, event):
+        iid = self.sig_tree.identify_row(event.y)
+        if not iid:
+            return
+        try:
+            name = self.sig_tree.item(iid, "values")[0]
+        except Exception:
+            return
+        self._show_sig_tip(name, event.x_root + 14, event.y_root + 18)
+
+    def _show_sig_tip(self, name, x=None, y=None):
+        sig = self._sig_meta(name)
+        if not sig:
+            self._say(f"{name}：当前报文里没有它的定义")
+            return
+        self._hide_tip()
+        if x is None:
+            x, y = self.winfo_pointerx() + 16, self.winfo_pointery() + 18
+        tip = tk.Toplevel(self)
+        tip.wm_overrideredirect(True)
+        try:
+            tip.attributes("-topmost", True)
+        except Exception:
+            pass
+        tip.geometry(f"+{x}+{y}")
+        tk.Label(tip, text=self._sig_tip_text(sig), justify="left",
+                 bg="#2B3440", fg="#DCE3EA", font=("Consolas", 10),
+                 padx=10, pady=8, relief="solid", bd=1).pack()
+        self._tip = tip
+        self._highlight_sig_bytes(sig)
+        self._tip_sig = sig     # 数据刷新时要按它重新高亮
+
+    def _hide_tip(self):
+        t = getattr(self, "_tip", None)
+        if t is not None:
+            try:
+                t.destroy()
+            except Exception:
+                pass
+            self._tip = None
+            # 只在收起提示时清掉位高亮，避免干扰用户手动选中复制
+            try:
+                self.raw_bar.clear_highlight()
+            except Exception:
+                pass
+
+    def _highlight_sig_bytes(self, sig):
+        """把信号覆盖的 bit 精确填成亮黄，同时给字节范围铺浅黄底。"""
+        try:
+            self.raw_bar.highlight_bits(sig_bit_pairs(sig))
+        except Exception:
+            pass
+
     def _say(self, text):
+        """临时提示：2 秒内不被 _update_status 的周期刷新盖掉
+        （否则「已复制信号名」刚出现就被「未连接 · 0 帧」冲没了）"""
+        self._say_until = time.time() + 2.0
         self.status.configure(text=text)
 
 
@@ -2119,6 +2466,18 @@ class UdsWindow(ctk.CTkToplevel):
                                 wrap="none", relief="flat", borderwidth=0)
         self.log_text.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         self.log_text.configure(state="disabled")
+        # 日志着色：请求蓝、正响应绿、负响应红、结论按通过与否着色。
+        # 用 tag 逐段上色，而不是整行一色 —— 一行里请求/响应/结论含义不同，
+        # 一眼能扫出“哪条被拒、哪个服务通过”。
+        tb = self.log_text
+        tb.tag_config("ts", foreground="#7C8B9E")
+        tb.tag_config("req", foreground="#5EA8E0")
+        tb.tag_config("rx_ok", foreground="#5FBF7F")
+        tb.tag_config("rx_neg", foreground="#E06C5A")
+        tb.tag_config("ok", foreground="#5FBF7F")
+        tb.tag_config("fail", foreground="#E06C5A")
+        tb.tag_config("warn", foreground="#C08A2A")
+        tb.tag_config("dtc", foreground="#E0A24E")
 
         # 底
         foot = ctk.CTkFrame(self, fg_color=c["card"], corner_radius=6)
@@ -2728,20 +3087,40 @@ class UdsWindow(ctk.CTkToplevel):
         return res
 
     def _log(self, res, tx_id, rx_id=None):
-        arrow_req = f"→ [{tx_id:03X}] {uds.hex_str(res['req'])}"
-        rid = self._rx_id() if rx_id is None else rx_id
-        arrow_resp = (f"← [{rid:03X}] {uds.hex_str(res['resp'])}"
-                      if res["resp"] else "← （无响应）")
-        line = (f"[{time.strftime('%H:%M:%S')}] {arrow_req}\n"
-                f"    {arrow_resp}\n"
-                f"    {res['status'].upper()} · {res['note']}"
-                f" · {res['elapsed'] * 1000:.0f} ms\n")
-        self._append_log(line)
+        """请求蓝、正响应绿、负响应红、结论按通过与否着色
 
-    def _append_log(self, text):
+        负响应额外补一行 NRC 说明 —— 7F xx yy 里的 yy 就是拒绝原因，
+        日志里直接写出来，省得每次翻 ISO 14229 对照表。
+        """
+        rid = self._rx_id() if rx_id is None else rx_id
+        req, resp = res["req"], res["resp"]
+        self._append_log(f"[{time.strftime('%H:%M:%S')}] ", ("ts",))
+        self._append_log(f"→ [{tx_id:03X}] ", ("req",))
+        self._append_log(uds.hex_str(req) + "\n", ("req",))
+        if resp:
+            rtag = "rx_neg" if resp[0] == 0x7F else "rx_ok"
+            self._append_log("    ← ", ("ts",))
+            self._append_log(f"[{rid:03X}] ", ("ts",))
+            self._append_log(uds.hex_str(resp) + "\n", (rtag,))
+            if resp[0] == 0x7F and len(resp) >= 3:
+                self._append_log(
+                    f"      NRC 0x{resp[2]:02X} · 服务 0x{req[0]:02X} 被拒绝\n",
+                    ("warn",))
+        else:
+            self._append_log("    ← （无响应）\n", ("warn",))
+        stag = "ok" if res["status"] == "pass" else (
+            "fail" if res["status"] == "fail" else "warn")
+        self._append_log(
+            f"    {res['status'].upper()} · {res['note']}"
+            f" · {res['elapsed'] * 1000:.0f} ms\n", (stag,))
+
+    def _append_log(self, text, tags=None):
         try:
             self.log_text.configure(state="normal")
-            self.log_text.insert("end", text)
+            if tags:
+                self.log_text.insert("end", text, tags)
+            else:
+                self.log_text.insert("end", text)
             self.log_text.see("end")
             self.log_text.configure(state="disabled")
         except Exception:
@@ -2759,7 +3138,7 @@ class UdsWindow(ctk.CTkToplevel):
         for d in dtcs:
             bits = "/".join(d["bits"]) if d["bits"] else "-"
             lines.append(f"      {d['code']}  status=0x{d['status']:02X}  {bits}")
-        self._append_log("\n".join(lines) + "\n")
+        self._append_log("\n".join(lines) + "\n", ("dtc",))
 
     def _export_log(self):
         txt = self.log_text.get("1.0", "end").strip()
