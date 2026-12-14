@@ -1,0 +1,58 @@
+VERSION "BusLens offline"
+BS_:
+BU_: VCU
+BO_ 532 VehicleStatus: 8 VCU
+ SG_ VehicleSpeed : 0|16@1+ (0.1,0) [0|250] "km/h" VCU
+ SG_ EngineRPM : 16|16@1+ (1,0) [0|65535] "rpm" VCU
+ SG_ GearPosition : 32|3@1+ (1,0) [0|7] "" VCU
+ SG_ BrakeStatus : 40|1@1+ (1,0) [0|1] "" VCU
+ SG_ BatteryVoltage : 48|8@1+ (0.1,0) [0|25.5] "V" VCU
+ SG_ AliveCounter : 56|4@1+ (1,0) [0|15] "" VCU
+ SG_ StatusFlags : 60|4@1+ (1,0) [0|15] "" VCU
+VAL_ 532 GearPosition 0 "P" 1 "R" 2 "N" 3 "D" ;
+CM_ SG_ 532 VehicleSpeed "车辆速度";
+BA_DEF_ BO_ "GenMsgCycleTime" INT 0 65535;
+BA_ "GenMsgCycleTime" BO_ 532 10;
+BO_ 291 Std: 8 VCU
+ SG_ Signed : 7|12@0- (1,0) [-2048|2047] "" VCU
+BO_ 2147483939 Ext: 8 VCU
+ SG_ Signed : 0|8@1- (1,0) [-128|127] "" VCU
+VAL_ 2147483939 Signed -1 "Invalid" ;
+CM_ SG_ 2147483939 Signed "扩展帧枚举";
+BO_ 769 Mux: 8 VCU
+ SG_ Selector M : 0|8@1+ (1,0) [0|255] "" VCU
+ SG_ A m1 : 8|8@1+ (1,0) [0|255] "" VCU
+ SG_ B m2 : 8|8@1+ (1,0) [0|255] "" VCU
+BO_ 1568 CellVoltage_FD: 64 VCU
+ SG_ CellVoltage_01 : 0|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_02 : 16|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_03 : 32|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_04 : 48|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_05 : 64|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_06 : 80|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_07 : 96|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_08 : 112|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_09 : 128|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_10 : 144|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_11 : 160|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_12 : 176|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_13 : 192|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_14 : 208|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_15 : 224|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_16 : 240|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_17 : 256|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_18 : 272|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_19 : 288|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_20 : 304|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_21 : 320|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_22 : 336|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_23 : 352|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_24 : 368|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_25 : 384|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_26 : 400|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_27 : 416|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_28 : 432|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_29 : 448|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_30 : 464|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_31 : 480|16@1+ (0.001,0) [0|65.535] "V" VCU
+ SG_ CellVoltage_32 : 496|16@1+ (0.001,0) [0|65.535] "V" VCU
