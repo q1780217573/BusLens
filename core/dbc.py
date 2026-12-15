@@ -2,6 +2,7 @@
 import re
 from collections import OrderedDict
 from .codec import compile_message
+from .precision import number
 
 
 def key(raw):
@@ -22,9 +23,17 @@ def decode_dbc_text(path):
         return f.read().decode("latin-1", errors="replace")
 
 
-def parse_dbc(path):
+class Database(OrderedDict):
+    def __init__(self):
+        super().__init__(); self.issues=[]; self.blocked=set()
+
+
+def parse_dbc(path, *, compatible=False):
     text = decode_dbc_text(path)
-    messages = OrderedDict()
+    messages = Database()
+    def reject(k,reason):
+        if not compatible or k is None:raise ValueError(reason)
+        messages.blocked.add(k);messages.issues.append(reason)
     val_tables = {}
     comments = []
     cur_msg = None
@@ -43,10 +52,12 @@ def parse_dbc(path):
         s = line.strip()
         if not s:
             continue
-        if s.startswith(('SG_MUL_VAL_ ', 'SIG_VALTYPE_ ')):
-            raise ValueError(f'第 {lineno} 行：暂不支持扩展复用或浮点信号')
+        if re.match(r'^(SG_MUL_VAL_|SIG_VALTYPE_)\s+',s):
+            match=re.match(r'^\S+\s+(\d+)\s+',s)
+            reject(key(int(match[1])) if match else None,f'第 {lineno} 行：暂不支持扩展复用或浮点信号')
+            continue
         m = re_bo.match(s)
-        if not m and s.startswith('BO_ '):
+        if not m and re.match(r'^BO_\s',s):
             raise ValueError(f'第 {lineno} 行：报文语法不支持')
         if m:
             raw_id = int(m.group(1))
@@ -58,26 +69,30 @@ def parse_dbc(path):
             mid = raw_id & 0x7FFFFFFF
             cur_msg = key(raw_id)
             if cur_msg in messages or dlc > 64:
-                raise ValueError(f'第 {lineno} 行：报文重复或长度超过 64 B')
-            messages[cur_msg] = {"id": mid, "name": m.group(2), "dlc": dlc,
+                reason='报文重复' if cur_msg in messages else '报文超过 64 B'
+                reject(cur_msg,f'第 {lineno} 行 · {m.group(2)} ID 0x{mid:X}：{reason}')
+                continue
+            messages[cur_msg] = {"line": lineno, "id": mid, "name": m.group(2), "dlc": dlc,
                              "ext": ext, "transmitter": m.group(4),
                              "cycle_ms": None, "signals": []}
             continue
         m = re_sg.match(s)
-        if not m and s.startswith('SG_ '):
-            raise ValueError(f'第 {lineno} 行：信号语法不支持')
+        if not m and re.match(r'^SG_\s',s):
+            reject(cur_msg,f'第 {lineno} 行：信号语法不支持');continue
+        if m and cur_msg in messages.blocked:continue
         if m and cur_msg is not None:
             mm = m.group(9).split("|")
             try:
-                smin = float(mm[0]) if len(mm)>0 and mm[0] else None
-                smax = float(mm[1]) if len(mm)>1 and mm[1] else None
-            except ValueError:
-                smin = smax = None
+                smin = number(mm[0]) if len(mm)>0 and mm[0] else None
+                smax = number(mm[1]) if len(mm)>1 and mm[1] else None
+                factor,offset=number(m.group(7)),number(m.group(8))
+            except ValueError as e:
+                reject(cur_msg,f'第 {lineno} 行 · {m.group(1)}：系数、偏移或范围错误：{e}');continue
             messages[cur_msg]["signals"].append({
-                "name": m.group(1), "mux": m.group(2),
+                "line": lineno, "name": m.group(1), "mux": m.group(2),
                 "start_bit": int(m.group(3)), "length": int(m.group(4)),
                 "byte_order": int(m.group(5)), "is_signed": m.group(6)=="-",
-                "factor": float(m.group(7)), "offset": float(m.group(8)),
+                "factor": factor, "offset": offset,
                 "min": smin, "max": smax, "unit": m.group(10), "start_value": None,
                 "receivers": m.group(11).split(",") if m.group(11) else []})
             continue
@@ -97,7 +112,7 @@ def parse_dbc(path):
             continue
         m = re_ba_start.match(s)
         if m:
-            start_vals[(key(int(m.group(1))), m.group(2))] = float(m.group(3))
+            start_vals[(key(int(m.group(1))), m.group(2))] = number(m.group(3))
             continue
 
     # 属性统一回填
@@ -118,7 +133,15 @@ def parse_dbc(path):
         for sig in msg['signals']:
             ix = (k, sig['name'])
             sig.update(comment=notes.get(ix, ''), enums=val_tables.get(ix, {}))
-        compile_message(msg)
+        if k in messages.blocked:continue
+        try:compile_message(msg)
+        except ValueError as error:
+            reject(k,f"{msg['name']} (0x{k[0]:X})：{error}")
+    for k in messages.blocked:messages.pop(k,None)
+    if messages.blocked:
+        val_tables={k:v for k,v in val_tables.items() if k[0] in messages}
+        comments=[item for item in comments if item['mid'] in messages]
+    if not messages and messages.issues:raise ValueError('全部报文被隔离：'+'；'.join(messages.issues[:5]))
     if not messages:
         raise ValueError('没有有效报文')
     return messages, val_tables, comments

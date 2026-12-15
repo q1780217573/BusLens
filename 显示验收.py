@@ -8,7 +8,7 @@ def error(*x):
     if len(errors)<3:traceback.print_exception(*x)
     errors.append(str(x[1]))
 sys.excepthook=error
-pics=ROOT.parents[1]/'图片/BusLens/Beta2';pics.mkdir(exist_ok=True,parents=True);HOME.mkdir(exist_ok=True,parents=True)
+pics=ROOT.parents[1]/'图片/BusLens/V4.0.0';pics.mkdir(exist_ok=True,parents=True);HOME.mkdir(exist_ok=True,parents=True)
 with tempfile.TemporaryDirectory(dir=HOME) as td:
     w=Desktop(Path(td));w.resize(1120,700);w.setAttribute(Qt.WA_ShowWithoutActivating);w.show();w.demo();ss=app.screens();a,b=ss[:2];v=w.views['view1'].widget();grid=v.grid;mgr=w.display
     for scr,z in [(a,100),(b,125),(a,100),(b,125)]:

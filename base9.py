@@ -5,7 +5,7 @@ from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QPen, QAction, QFont
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QDockWidget,QToolBar,QToolButton,QLabel,QMenu,QVBoxLayout,QHBoxLayout,QPushButton,QTreeWidget,QTreeWidgetItem,QTableWidget,QTableWidgetItem,QHeaderView,QLineEdit,QComboBox,QCheckBox,QDialog,QDialogButtonBox,QFormLayout,QAbstractItemView,QTabWidget,QInputDialog,QMessageBox,QSpinBox)
 ROOT=Path(__file__).resolve().parent
-DATA=ROOT.parents[1]/'数据/BusLens/Beta2'
+DATA=ROOT.parents[1]/'数据/BusLens/V4.0.0'
 LEFT=Qt.LeftDockWidgetArea; RIGHT=Qt.RightDockWidgetArea
 TYPES=['CAN 视图','CAN DBC 视图','CAN 曲线视图']
 CHANNELS=['CAN1','CAN2','CAN3','CAN4']

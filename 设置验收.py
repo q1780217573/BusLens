@@ -6,7 +6,7 @@ import traceback
 app=QApplication([]);app.setStyle('Fusion');errors=[]
 def error(*x):errors.append(str(x[1]));traceback.print_exception(*x)
 sys.excepthook=error
-pics=ROOT.parents[1]/'图片/BusLens/Beta2'
+pics=ROOT.parents[1]/'图片/BusLens/V4.0.0'
 with tempfile.TemporaryDirectory(dir=HOME) as temp:
     w=Desktop(Path(temp));w.setAttribute(Qt.WA_DontShowOnScreen);w.resize(1024,680);w.show();w.demo();QTest.qWait(250);m=w.display
     def test():

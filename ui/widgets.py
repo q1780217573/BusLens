@@ -1,15 +1,17 @@
+from fractions import Fraction
 from PySide6.QtCore import Qt,QAbstractTableModel,QModelIndex,QThread,Signal
 from PySide6.QtWidgets import QTableView,QAbstractItemView,QApplication,QWidget
 from PySide6.QtGui import QPainter,QColor,QPen,QKeySequence
 from core.logs import convert,read
 
 class Model(QAbstractTableModel):
+    def flags(self,index):return super().flags(index)|Qt.ItemIsDragEnabled if getattr(self,"frame_drag",False) else super().flags(index)
     def __init__(self,names):
         super().__init__();self.headers=names.split();self.rows=[]
     def rowCount(self,parent=QModelIndex()):return 0 if parent.isValid() else len(self.rows)
     def columnCount(self,parent=QModelIndex()):return len(self.headers)
     def data(self,index,role=Qt.DisplayRole):
-        if role==Qt.DisplayRole and index.isValid():return str(self.rows[index.row()][index.column()])
+        if role in (Qt.DisplayRole,Qt.ToolTipRole) and index.isValid():return str(self.rows[index.row()][index.column()])
     def headerData(self,section,orientation,role=Qt.DisplayRole):
         if role==Qt.DisplayRole:return self.headers[section] if orientation==Qt.Horizontal else str(section+1)
     def replace(self,rows):
@@ -53,10 +55,10 @@ class Trace(QWidget):
     def paintEvent(self,event):
         p=QPainter(self);w=self.width()-20;h=self.height()-36
         if not self.samples:p.drawText(10,24,'选择信号后采样');return
-        lo=min(self.samples);hi=max(self.samples);p.drawText(10,18,f'MIN {lo:g}     MAX {hi:g}     n={len(self.samples)}')
+        lo=min(self.samples);hi=max(self.samples);p.drawText(10,18,f'MIN {lo}     MAX {hi}     n={len(self.samples)}')
         p.setPen(QPen(QColor('#3983eb'),2));last=None
         for i,v in enumerate(self.samples):
-            pt=(10+int(i*w/max(1,len(self.samples)-1)),26+int(h*(hi-v)/(hi-lo or 1)))
+            pt=(10+int(i*w/max(1,len(self.samples)-1)),26+int(h*(Fraction(hi)-Fraction(v))/(Fraction(hi)-Fraction(lo) or 1)))
             if last:p.drawLine(*last,*pt)
             last=pt
         p.end()

@@ -1,3 +1,4 @@
+from core.precision import check_edit,text,raw_display
 from pathlib import Path
 from queue import Empty
 from threading import Event
@@ -19,7 +20,7 @@ class Composer(QWidget):
         self.table=QTableWidget(0,5);self.table.setHorizontalHeaderLabels(['信号名','物理值 · 双击编辑','单位','Raw','枚举']);self.table.horizontalHeader().setSectionResizeMode(0,QHeaderView.Stretch);self.table.setColumnWidth(1,180);self.table.verticalHeader().setDefaultSectionSize(38);self.table.setAlternatingRowColors(True);self.table.itemChanged.connect(self.update_signal);v.addWidget(self.table,1)
         self.text=QPlainTextEdit();self.text.setPlaceholderText('输入 HEX 字节，或选择 DBC 报文后编辑上方物理值');self.text.setFixedHeight(100);self.text.textChanged.connect(self.inspect);v.addWidget(self.text)
         self.note=QLabel();self.note.setWordWrap(True);self.note.setTextFormat(Qt.PlainText);row(v,self.note,('复制 DATA',self.copy),('复制 ID + DATA',lambda:self.copy(True)))
-        self.target=QComboBox();self.send=QPushButton('发送一次…');self.send.clicked.connect(self.request);row(v,QLabel('目标通道'),self.target,self.send)
+        self.target=QComboBox();self.send=QPushButton('发送一次');self.send.setAutoDefault(False);self.send.setToolTip('点击立即提交一帧至所选物理通道，不再弹窗');self.send.clicked.connect(self.request);row(v,QLabel('目标通道'),self.target,self.send)
         self.feedback=QLabel('未连接也能生成和复制。仅正常模式通道可实际发送。');v.addWidget(self.feedback)
         self.timer=QTimer(self);self.timer.timeout.connect(self.targets);self.timer.start(250);self.frame=None;self.send.setEnabled(False);self.messages.addItem("原始帧 · 自定义 HEX",None);self.ident.textChanged.connect(self.inspect);self.ext.currentIndexChanged.connect(self.inspect);self.kind.currentIndexChanged.connect(self.inspect)
     def database(self,path):
@@ -50,7 +51,7 @@ class Composer(QWidget):
             self.frame=Frame(0,aid,data,bool(self.ext.currentIndex()),bool(fd),False,fd==2)
             self.table.setRowCount(len(rows))
             for i,(s,v,x) in enumerate(rows):
-                for j,val in enumerate((s['name'],format(x,'.14g') if isinstance(x,float) else str(x),s['unit'],str(v),s['enums'].get(v,''))):
+                for j,val in enumerate((s['name'],text(x),s['unit'],raw_display(s,v),s['enums'].get(v,''))):
                     item=QTableWidgetItem(val)
                     if j!=1:item.setFlags(item.flags()&~Qt.ItemIsEditable)
                     self.table.setItem(i,j,item)
@@ -62,7 +63,7 @@ class Composer(QWidget):
         name=self.table.item(item.row(),0).text();value=item.text().strip()
         try:
             m=self.w.db[self.key()];s=next(x for x in m['signals'] if x['name']==name)
-            if s['min']<s['max'] and not s['min']<=float(value)<=s['max']:raise ValueError(f"{name} 定义范围 {s['min']} ~ {s['max']}")
+            check_edit(s,value)
             new=pack_message(m,{name:value},self.frame.data)
         except Exception as e:self.inspect();self.note.setText('未应用修改：'+str(e));return
         self.text.setPlainText(new.hex(' ').upper())
@@ -84,7 +85,6 @@ class Composer(QWidget):
     def request(self):
         self.targets();f=self.frame;s=self.w.channels.sources.get(self.target.currentData())
         if not self.send.isEnabled() or not f or not s:return
-        if QMessageBox.question(self,'确认物理单帧发送',f'{s.p.channel} · {self.kind.currentText()} · {self.ext.currentText()}\n0x{f.aid:X}   {len(f.data)} B\n{f.data.hex(" ").upper()}\n仅用于授权台架。确认发送一次？',QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
         if self.pending or self.target.currentData()!=s.index or s.owner or not s.ready or s.done.is_set() or s.p.passive or self.w.channels.sources.get(s.index) is not s or f!=self.frame:return
         self.cancel=Event()
         try:self.pending=(s,s.submit(f,self.cancel))

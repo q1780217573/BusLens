@@ -1,3 +1,6 @@
+from core.presets import PRESETS, NOMINAL, DATA, preset, describe
+from PySide6.QtCore import QSignalBlocker
+from core.precision import raw_display,text
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -20,12 +23,20 @@ def row(layout,*items):
 
 class Config(QDialog):
     def __init__(self,w,owner):
-        super().__init__(w);self.setWindowTitle('BusLens    /    CAN 通道配置');self.resize(850,510);v=QVBoxLayout(self);v.setSpacing(13)
+        super().__init__(w);self.setWindowTitle('BusLens    /    CAN 通道配置');self.resize(910,615);v=QVBoxLayout(self);v.setSpacing(13)
         self.owner=owner;self.channel=QComboBox();self.channel.setMinimumWidth(340);self.state=QLabel('');self.state.setWordWrap(True);self.state.setTextFormat(Qt.PlainText)
         row(v,QLabel('硬件通道'),self.channel,('刷新设备',self.scan));v.addWidget(self.state)
         p=Profile();self.p=p;self.alias=QLineEdit(p.alias);self.alias.setPlaceholderText('工位别名，例如 CANFD1-右');self.mode=QComboBox();self.mode.addItems(['只监听','正常收发 · 参与 ACK']);self.mode.setCurrentIndex(int(not p.passive));self.fd=QCheckBox('CAN FD');self.fd.setChecked(p.fd)
         self.clock=QComboBox();self.clock.addItems(['80','60','40','30','24','20']);self.clock.setCurrentText(str(p.clock//1000000))
         title=QLabel('别名');title.setObjectName('heading');row(v,title,self.alias);row(v,self.mode,self.fd,QLabel('FD 时钟 MHz'),self.clock)
+        self.loading=True;self.combo=QComboBox();self.combo.addItem('自定义 / 已保存的通道参数')
+        for title,*_ in PRESETS:self.combo.addItem(title)
+        self.rates=[]
+        for title,items in [('仲裁速率 ▼',NOMINAL),('数据速率 ▼',DATA)]:
+            pick=QComboBox();pick.addItem(title,None)
+            for rate,name in items:pick.addItem(name,rate)
+            self.rates.append(pick)
+        row(v,QLabel('位时序预设'),self.combo,*self.rates)
         grid=QGridLayout();v.addLayout(grid);self.values=[]
         for col,t in enumerate(['阶段','bit/s','采样 %','SJW','手动','BRP','SEG1','SEG2']):grid.addWidget(QLabel(t),0,col)
         for j,(label,vals) in enumerate([('仲裁',p.nominal),('数据',p.data)],1):
@@ -40,27 +51,47 @@ class Config(QDialog):
         self.dbc=QLineEdit(p.dbc);self.dbc.setPlaceholderText('留空跟随主界面 DBC');row(v,QLabel('通道 DBC'),self.dbc,('浏览',self.pick),('跟随主界面',self.dbc.clear))
         v.addWidget(QLabel('手动模式以实际速率为准。保存不会连接；连接前再次确认。'))
         self.ok=QPushButton('保存配置');self.ok.setObjectName('primary');self.ok.clicked.connect(lambda:self.save(False));self.connect_btn=QPushButton('保存并连接…');self.connect_btn.clicked.connect(lambda:self.save(True));self.do_connect=False;row(v,('取消',self.reject),self.ok,self.connect_btn)
+        self.combo.activated.connect(self.apply_preset)
+        for i,c in enumerate(self.rates):c.activated.connect(lambda idx,j=i:self.rate(j,idx))
+        self.loading=False
         self.fd.toggled.connect(self.switch);self.clock.currentIndexChanged.connect(self.calc);self.channel.currentIndexChanged.connect(self.restore);self.scan()
+    def apply_preset(self,idx):
+        if not idx:return
+        p=preset(self.profile(),idx-1);self.apply_values(p);self.combo.setCurrentIndex(idx)
+    def rate(self,j,i):
+        value=self.rates[j].itemData(i)
+        if not value:return
+        self.loading=True;self.values[j][3].setChecked(False);self.values[j][0].setValue(value);self.loading=False;self.combo.setCurrentIndex(0);self.calc()
+    def apply_values(self,p):
+        self.loading=True;self.fd.setChecked(p.fd);self.clock.setCurrentText(str(p.clock//1000000))
+        for cells,values in zip(self.values,[p.nominal,p.data]):
+            for i,(c,v) in enumerate(zip(cells,values)):
+                if i==3:c.setChecked(v)
+                else:c.setValue(v)
+        self.loading=False;self.calc()
     def scan(self):
         old=self.channel.currentData() or getattr(self.owner,'preferred',None) or self.owner.choose.currentText();self.channel.blockSignals(True);self.channel.clear()
         try:
-            self.owner.scan();self.state.setText('未检测到 PCAN 设备。请检查插卡与驱动，或刷新。')
+            self.owner.scan();self.state.setText('未检测到 PCAN 设备。请检查插卡与 PEAK 驱动，或刷新。')
             for k,(state,fd) in self.owner.info.items():
-                tag='已连接' if k in self.owner.sessions else '可用' if state==1 else '占用或不可用'
+                tag='已连接' if k in self.owner.sessions else {1:'空闲',2:'其他客户端占用',3:'PCAN-View 占用'}.get(state,'不可用')
                 self.channel.addItem(f"{k}   ·   {'FD' if fd else 'CAN'}   ·   {tag}",k)
         except Exception as e:self.state.setText('设备枚举失败，请检查 PEAK x64 驱动：'+str(e))
         if not self.channel.count():self.channel.setPlaceholderText('没有可用设备')
         self.channel.setCurrentIndex(self.channel.findData(old) if old else (0 if self.channel.count() else -1));self.channel.blockSignals(False);self.restore()
     def restore(self,*_):
         k=self.channel.currentData();p=self.owner.profiles.get(k,Profile(k or ''));self.p=p
-        if k:self.state.setText('选择设备后在此配置位时序和独立 DBC。已连接的通道请先断开再修改。')
-        self.fd.setChecked(p.fd);self.alias.setText(p.alias);self.mode.setCurrentIndex(int(not p.passive));self.clock.setCurrentText(str(p.clock//1000000));self.dbc.setText(p.dbc)
-        for cells,values in zip(self.values,[p.nominal,p.data]):
-            for i,(c,v) in enumerate(zip(cells,values)):
-                if i==3:c.setChecked(v)
-                else:c.setValue(v)
-        self.calc()
+        if k:self.state.setText('预设只改时序，不改通道、监听模式及 DBC。带 ★ 的配置对应 80 MHz、500 k / 2 M。')
+        elif self.channel.count():self.state.setText('原通道已不在枚举列表，请手动重新选择。')
+        self.alias.setText(p.alias);self.mode.setCurrentIndex(int(not p.passive));self.dbc.setText(p.dbc);self.combo.setCurrentIndex(0);self.apply_values(p)
+        if k:
+            for idx in range(len(PRESETS)):
+                ref=preset(p,idx)
+                if (ref.fd,ref.clock,ref.nominal,ref.data)==(p.fd,p.clock,tuple(p.nominal),tuple(p.data)):self.combo.setCurrentIndex(idx+1);break
     def switch(self,on):
+        if self.loading:return
+        if not on and self.values[0][3].isChecked():
+            self.loading=True;self.values[0][3].setChecked(False);self.loading=False
         if not self.values[0][3].isChecked():self.values[0][1].setValue(80 if on else 87.5)
         self.calc()
     def pick(self):
@@ -70,20 +101,28 @@ class Config(QDialog):
         values=[tuple(c.isChecked() if i==3 else c.value() for i,c in enumerate(cells)) for cells in self.values]
         return Profile(self.p.channel,self.alias.text().strip(),self.fd.isChecked(),not self.mode.currentIndex(),int(self.clock.currentText())*1000000,*values,self.dbc.text().strip())
     def calc(self,*_):
-        self.connect_btn.setEnabled(False)
-        self.clock.setEnabled(self.fd.isChecked())
+        if self.loading:return
+        self.combo.setCurrentIndex(0);self.connect_btn.setEnabled(False);self.ok.setEnabled(False)
+        self.clock.setEnabled(self.fd.isChecked());self.rates[1].setEnabled(self.fd.isChecked())
         for j,cells in enumerate(self.values):
             manual=cells[3].isChecked()
             for i,c in enumerate(cells):c.setEnabled((not j or self.fd.isChecked()) and (i in (2,3) or (i>3)==manual))
         try:
+            p=self.profile();_,parts=p.timing();self.summary.setText(describe(p));self.summary.setTextFormat(Qt.PlainText)
+            for j,cells in enumerate(self.values):
+                if j>=len(parts):self.rates[j].setCurrentIndex(0);continue
+                t=parts[j];self.rates[j].setCurrentIndex(max(0,self.rates[j].findData(t['actual_bitrate'])))
+                for i,key in [(0,'actual_bitrate'),(1,'actual_sp')] if cells[3].isChecked() else [(4,'brp'),(5,'tseg1'),(6,'tseg2')]:
+                    with QSignalBlocker(cells[i]):cells[i].setValue(t[key])
             k=self.channel.currentData()
-            if not k:raise ValueError('选择实际设备后才能保存。')
+            if not k:return
             availability,fd=self.owner.info[k]
-            if k in self.owner.sessions or availability!=1:raise ValueError('当前通道已连接或不可用')
-            if self.fd.isChecked() and not fd:raise ValueError('该设备不支持 CAN FD')
-            _,segments=self.profile().timing();self.summary.setText('\n'.join(f"{name}   {a['actual_bitrate']} bit/s     SP {a['actual_sp']}%     BRP {a['brp']}    SEG {a['tseg1']} / {a['tseg2']}    SJW {a['sjw']}" for name,a in zip(['仲裁','数据'],segments)));self.ok.setEnabled(True);self.connect_btn.setEnabled(True)
-        except Exception as exc:self.summary.setText(str(exc));self.ok.setEnabled(False)
+            if k in self.owner.sessions or availability!=1:self.summary.setText(self.summary.text()+'\n通道已连接或被占用，未接管。');return
+            if self.fd.isChecked() and not fd:self.summary.setText(self.summary.text()+'\n该设备不支持 FD。');return
+            self.ok.setEnabled(True);self.connect_btn.setEnabled(True)
+        except Exception as exc:self.summary.setText(str(exc))
     def save(self,connect=False):
+        if not self.ok.isEnabled() or (connect and not self.connect_btn.isEnabled()):return
         self.do_connect=connect
         try:
             p=self.profile();p.timing()
@@ -117,7 +156,7 @@ class Channels(QWidget):
     def begin_record(self,path):
         from core.volumes import Volumes
         self.writer=Volumes(path,*getattr(self,'split_record',(0,0)));self.record=Recorder(lambda f:self.writer.on_message_received(f.message()));self.recbtn.setText('停止录制')
-        self.startlost={s.index:s.lost for s in self.sessions.values()};self.recordlost=0
+        self.startlost={s.index:s.lost+getattr(s,'driver_overruns',0) for s in self.sessions.values()};self.recordlost=0
     def finish_record(self):
         r=self.record
         if not r:return
@@ -125,8 +164,8 @@ class Channels(QWidget):
         try:
             try:r.close()
             finally:self.writer.stop()
-            lost=self.recordlost+sum(s.lost-self.startlost.get(s.index,0) for s in self.sessions.values())
-            if lost:raise RuntimeError(f'记录可能不完整，接收队列丢弃 {lost} 帧')
+            lost=self.recordlost+sum(s.lost+getattr(s,'driver_overruns',0)-self.startlost.get(s.index,0) for s in self.sessions.values())
+            if lost:raise RuntimeError(f'记录可能不完整，接收丢弃或驱动溢出 {lost} 次')
             self.w.statusBar().showMessage(f'录制结束 · 写入 {r.written} 帧 · {len(self.writer.paths)} 卷')
         except Exception as exc:self.w.error(str(exc))
     def populate(self,preferred=None):
@@ -140,15 +179,16 @@ class Channels(QWidget):
     def config(self):
         dlg=Config(self.w,self)
         if not dlg.exec():return
-        p=dlg.p;self.profiles[p.channel]=p;self.w.cfg.setValue('profiles',json.dumps([asdict(a) for a in self.profiles.values()],ensure_ascii=False));self.w.cfg.sync()
-        if dlg.do_connect:
-            speeds=' / '.join(str(a['actual_bitrate']) for a in p.timing()[1]);mode='只监听' if p.passive else '正常收发 · 参与 ACK'
-            if QMessageBox.question(self,'确认 PCAN 连接',f'{p.channel}   {mode}\n{speeds} bit/s\nDBC：{p.dbc or "跟随主库"}\n确认连接？',QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:self.start(p)
+        p=dlg.p;self.profiles[p.channel]=p
+        host=getattr(self.w,'desktop_host',None)
+        if host and hasattr(host,'studio'):host.studio.profiles()
+        else:self.w.cfg.setValue('profiles',json.dumps([asdict(a) for a in self.profiles.values()],ensure_ascii=False));self.w.cfg.sync()
+        if dlg.do_connect:self.start(p)
     def toggle(self):
         k=self.choose.currentText()
         if k in self.sessions:self.disconnect(k)
     def start(self,p):
-        if p.channel in self.sessions or p.channel not in self.info:return
+        if p.channel in self.sessions or p.channel not in self.info:return self.w.error('通道已打开或枚举状态变化，请刷新')
         try:
             self.serial+=1;s=Session(p,self.serial);s.start()
         except Exception as exc:self.w.error(str(exc));return
@@ -158,8 +198,9 @@ class Channels(QWidget):
     def disconnect(self,k):
         s=self.sessions[k]
         if not s.stop():self.w.error('驱动仍在退出，稍后再试');return False
+        if getattr(s,'release_error',False):self.w.error('驱动释放未确认，建议退出程序后重新扫描')
         while not s.queue.empty():self.pump()
-        if self.record:self.recordlost+=s.lost-self.startlost.get(s.index,0)
+        if self.record:self.recordlost+=s.lost+getattr(s,'driver_overruns',0)-self.startlost.get(s.index,0)
         del self.sessions[k]
         if not self.sessions:self.finish_record()
         self.populate();self.filter.removeItem(self.filter.findData(s.index));self.sources.pop(s.index,None)
@@ -178,7 +219,7 @@ class Channels(QWidget):
         self.detail.setText(f"{self.label(a.channel)}   ·   0x{a.aid:X}   ·   {Path(s.p.dbc).name if s.db else '跟随主 DBC'}")
         try:
             if a.remote:raise ValueError('远程帧')
-            rows=decode_message(a.data,db[a.aid,a.ext]);self.preview.store.replace([(v['name'],raw,format(x,'.12g'),v['unit'],v['enums'].get(raw,'')) for v,raw,x in rows])
+            rows=decode_message(a.data,db[a.aid,a.ext]);self.preview.store.replace([(v['name'],raw_display(v,raw),text(x),v['unit'],v['enums'].get(raw,'')) for v,raw,x in rows])
         except (KeyError,ValueError):self.preview.store.replace([]);self.detail.setText(self.detail.text()+' · 无匹配信号或长度不符')
     def pump(self):
         if not self.sessions and not self.states.store.rows:return
@@ -188,7 +229,7 @@ class Channels(QWidget):
                 self.monitor.feed(a)
                 if self.record and (not self.record.submit(a) or self.record.failed):self.recbtn.setText('录制异常 · 停止')
             if batch and hasattr(self,'sink'):self.sink(s,batch)
-        self.states.store.replace([(k,s.p.alias,'FD' if s.p.fd else 'CAN','监听' if s.p.passive else '正常',s.error or ('在线' if s.ready else '连接中'),s.rx,s.lost,Path(s.p.dbc).name or '主库') for k,s in self.sessions.items()]);self.sync()
+        self.states.store.replace([(k,s.p.alias,'FD' if s.p.fd else 'CAN','监听' if s.p.passive else '正常',s.error or getattr(s,'warning','') or ('在线' if s.ready else '连接中'),s.rx,s.lost,Path(s.p.dbc).name or '主库') for k,s in self.sessions.items()]);self.sync()
         for s in self.sessions.values():
             if s.error and not getattr(s,'reported',False):s.reported=True;self.w.statusBar().showMessage(s.p.channel+'   '+s.error);self.detail.setText(s.error)
         if not self.lock.isChecked() and (not hasattr(self,'sink') or self.isVisible()):self.refresh()

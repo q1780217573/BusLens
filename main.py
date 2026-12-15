@@ -1,4 +1,4 @@
-"""BusLens 4 alpha, standalone offline workbench. No hardware imports."""
+"""BusLens 4.0.0 CAN / CAN FD workbench."""
 import sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
@@ -26,7 +26,40 @@ def main():
     if '--self-test' not in sys.argv:
         from beta import Desktop
         app.setStyle('Fusion')
-        if '--check-beta' in sys.argv:
+        if '--check-ui36' in sys.argv:
+            from tests.beta36 import check as check36
+            try:return 0 if check36() else 61
+            except Exception:return 62
+        if '--check-pcan-ui' in sys.argv:
+            from tests.pcan33 import check
+            try:return 0 if check() else 51
+            except Exception:
+                if sys.stderr:
+                    import traceback
+                    traceback.print_exc()
+                return 52
+        if '--check-signals' in sys.argv:
+            from tests.signal_ui import run
+            try:
+                i=sys.argv.index('--check-signals')+1
+                return 0 if run(Path(sys.argv[i]) if i<len(sys.argv) else None) else 41
+            except Exception:
+                if sys.stderr:
+                    import traceback
+                    traceback.print_exc()
+                return 42
+        if '--verify-wide' in sys.argv:
+            from tests.wide_ui import run
+            try:
+                counts=run(Path(sys.argv[sys.argv.index('--verify-wide')+1]))
+                if sys.stdout:print('GUI verification',counts)
+                return 0
+            except Exception as exc:
+                if sys.stderr:
+                    import traceback
+                    traceback.print_exc()
+                return 31
+        if '--check-beta' in sys.argv or '--check-release' in sys.argv:
             from PySide6.QtCore import Qt
             from PySide6.QtTest import QTest
             import tempfile
@@ -40,7 +73,9 @@ def main():
                 from can.interfaces.pcan import basic
                 if not basic.PCAN_CHANNEL_NAMES:return 23
                 w.close();return 0
-        w=Desktop();w.show();return app.exec()
+        w=Desktop();w.show()
+        if '--offline' not in sys.argv:w.studio.start_scan()
+        return app.exec()
     w=Window(ROOT)
     if '--self-test' in sys.argv:
         from PySide6.QtCore import Qt

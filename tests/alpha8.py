@@ -44,8 +44,8 @@ with TemporaryDirectory(dir=out) as tmp:
             d.signals.item(0,3).setText('50');assert d.frames[0].data[:2]==bytes([244,1]);assert d.grid.item(0,4).text().startswith('F4 01')
         app.processEvents();print(k,dlg.width(),dlg.height())
         a.trigger();app.processEvents();assert t.windows[k] is dlg
-        assert dlg.grab().save(str(pics/('Beta1-'+k+'.png')));dlg.close()
-    w.grab().save(str(pics/'Beta1-通道.png'));print('four offline nonmodal singleton windows OK')
+        assert dlg.grab().save(str(pics/('V4.0.0-'+k+'.png')));dlg.close()
+    w.grab().save(str(pics/'V4.0.0-通道.png'));print('four offline nonmodal singleton windows OK')
     d.save_csv(r/'legacy.csv');d.clear();d.import_csv(r/'legacy.csv');assert d.frames[0].data[:2]==bytes([244,1]);print('DBC export/reload OK')
     raw=t.open('raw').body;raw.save_csv(r/'raw.csv');raw.clear();raw.import_csv(r/'raw.csv');assert len(raw.frames)==1
     dbc=t.open('dbc').body;(r/'old.csv').write_text('ID,名称,间隔ms,启用,信号值\n0x123,Std,50,1,Signed=50\n',encoding='utf8');dbc.import_csv(r/'old.csv');assert len(dbc.frames)==2;print('CSV snapshot and old DBC import OK')

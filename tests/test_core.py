@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import ast, unittest,random,timeit,statistics,json
@@ -12,13 +13,13 @@ source.body=[f for f in source.body if isinstance(f,ast.FunctionDef) and f.name 
 old={};exec(compile(source,'baseline','exec'),old)
 class Cases(unittest.TestCase):
     def temp(self):
-        t=TemporaryDirectory(dir=ROOT);self.addCleanup(t.cleanup);return Path(t.name)
+        t=TemporaryDirectory(dir=ROOT.parents[1]/'数据/BusLens');self.addCleanup(t.cleanup);return Path(t.name)
     def test_keys(self):
         self.assertEqual(len(DB),5);s,v,p=decode_message(bytes([255])*8,DB[291,True])[0]
         self.assertEqual((s['enums'][v],s['comment'],s['min'],s['max']),('Invalid','扩展帧枚举',-128,127))
     def test_intel(self):
         m=DB[532,False];data=bytes.fromhex('E803DC0503018A2F');rows=decode_message(data,m)
-        self.assertEqual([r[2] for r in rows],[100,1500,3,1,13.8,15,2]);self.assertEqual(m['cycle_ms'],10)
+        self.assertEqual([r[2] for r in rows],[100,1500,3,1,Decimal('13.8'),15,2]);self.assertEqual(m['cycle_ms'],10)
         self.assertEqual(pack_message(m,{'VehicleSpeed':50},data),bytes.fromhex('F401DC0503018A2F'))
     def test_motorola(self):
         m=DB[291,False];data=bytes.fromhex('FF E0')+bytes(6)

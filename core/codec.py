@@ -1,6 +1,6 @@
 """Compiled extraction for Intel and Motorola integer signals; simple multiplexing."""
 from dataclasses import dataclass
-from math import isfinite
+from .precision import prepare, physical, raw_integer
 import re
 
 @dataclass(slots=True, frozen=True)
@@ -19,14 +19,17 @@ class Plan:
 
 def compile_message(m):
     n = m['dlc'] * 8
+    if not 8<=n<=512:raise ValueError('报文长度需为 1–64 字节')
     names, switch = set(), None
     for s in m['signals']:
         a, w, little, mux = s['start_bit'], s['length'], bool(s['byte_order']), s.get('mux')
         offset = a if little else a ^ 7
-        if not 1 <= w <= 64 or a < 0 or offset + w > n or s['name'] in names:
-            raise ValueError(f"{m['name']}.{s['name']} 位范围无效或信号重名")
-        if not all(isfinite(s[k]) for k in ('factor','offset')):
-            raise ValueError('非有限系数')
+        label=f"第 {s.get('line','?')} 行 · {m['name']}.{s['name']} (ID 0x{m.get('id',0):X}, {n//8} B, 起始 {a}, 长度 {w} bit)"
+        if not 1<=w<=512:raise ValueError(label+'：信号位长需为 1–512')
+        if a<0 or offset+w>n:raise ValueError(label+'：超出报文边界')
+        if s['name'] in names:raise ValueError(label+'：同一报文内信号重名')
+        try:prepare(s)
+        except ValueError as error:raise ValueError(f'{label}：{error}') from error
         names.add(s['name'])
         if mux == 'M':
             if switch is not None:
@@ -56,12 +59,11 @@ def decode_message(data,m):
         if plan.mux is not None and plan.mux!=selected:
             continue
         v=plan.extract(words)
-        rows.append((s,v,v if s['factor']==1 and not s['offset'] else v*s['factor']+s['offset']))
+        rows.append((s,v,physical(s,v)))
     return rows
 
 
 def pack_message(m,values,base=None):
-    from decimal import Decimal
     data=bytearray(bytes(m['dlc']) if base is None else base)
     if len(data)!=m['dlc']:
         raise ValueError('基准数据长度不匹配')
@@ -69,13 +71,10 @@ def pack_message(m,values,base=None):
     def put(s):
         name=s['name']; p=s['plan']
         if name not in left:return
-        if not s['factor']:raise ValueError('零系数')
-        v=(Decimal(str(values[name]))-Decimal(str(s['offset'])))/Decimal(str(s['factor']))
-        if not v.is_finite() or v!=int(v) or not -p.sign<=v<=p.mask-p.sign:
-            raise ValueError(f'{name} 超界或无法精确表示')
+        v=raw_integer(s,values[name])
         for i,b in enumerate(p.bits if p.little else reversed(p.bits)):
             mask=1<<(b%8)
-            if (int(v)>>i)&1:data[b//8]|=mask
+            if (v>>i)&1:data[b//8]|=mask
             else:data[b//8]&=~mask
         left.remove(name)
     if m['switch']:put(m['switch'])

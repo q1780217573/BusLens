@@ -1,33 +1,33 @@
-# BusLens · 观澜 4.0 Beta2
+# BusLens · 观澜 4.0.0
 
-Windows CAN / CAN FD 多视图工作台，基于 PySide6 和 python-can。`v4` 是测试分支，`main` 保留 V3 稳定版。
+Windows x64 CAN / CAN FD 多通道调试与离线分析工作台。
 
-[下载 Windows 便携版](https://github.com/q1780217573/BusLens/releases/tag/v4.0.0-beta.2) · [更新记录](CHANGELOG.md)
+[下载正式版](https://github.com/q1780217573/BusLens/releases/tag/v4.0.0) · [使用说明](使用说明.md) · [更新记录](CHANGELOG.md)
 
-完整解压，保留 `_internal`，从可写目录运行 `BusLens.exe`。无需安装 Python，实机通信需另装 PEAK 官方驱动。启动不自动连接或发送。建议先用双通道演示和样例日志，再在授权测试台架核对物理通道、速率与监听模式。Beta 版尚未完成真实板卡及长时间负载验收。
+## 快速使用
 
-## 使用
+1. 将 BusLens-4.0.0.zip **完整解压到新的可写目录**，保留 `_internal`。不需要 Python。不要单独替换 EXE。建议使用普通用户权限。
+2. 双击 BusLens.exe，首次可用「演示双通道」体验。默认只枚举设备，不连接、不恢复发送任务。`--offline` 可跳过启动枚举。使用 PCAN 硬件需自行安装匹配的 PEAK 驱动和 PCAN-Basic。占用状态只提示，不共享接管。
+3. 在授权台架上选择通道并核对位时序。只观察已有总线时优先使用硬件只监听模式。正常模式参与 ACK。**保存并连接、普通及 DBC 发送不再二次确认。** F12 请求停止发送任务和诊断，不是硬件急停。
+4. Ctrl+D 加载数据库，新增视图查看报文、信号及曲线。Ctrl+Shift+S 另存 .blws，Ctrl+Shift+O 打开。工作区记录数据库引用，转交同事前请检查路径及数据授权。
 
-- 设备管理 → 演示双通道；新增视图可同时查看原始帧、DBC 信号、波形和关注信号。视图可独立过滤、暂停、浮动及停靠。
-- Ctrl+O 打开日志，Ctrl+D 载入主 DBC，Ctrl+N 新视图，Ctrl+S 保存布局。支持 TRC / ASC / BLF、离线回放、分卷录制和转换回读。曲线是刷新采样，不替代原始记录。
-- 发送工具支持普通与 DBC 任务页。切页不停止任务，关闭发送窗口会停止该窗口任务；F12 请求停止发送及诊断，不是硬件急停。UDS 仅部分服务支持在线执行。
-- 设置 → 显示与缩放：自动跟随系统 DPI，额外缩放 80%–200%，可单独调整 DATA 字号、紧凑布局、高对比度和分屏记忆。Ctrl+滚轮或 Ctrl+加减键缩放，Ctrl+0 恢复 100%。
+## 主要能力
 
-## 从源码运行（Windows，建议使用独立虚拟环境）
+- 多通道分屏、悬浮置顶、跨屏 DPI、布局撤销及工作区管理。
+- DBC 信号搜索、物理值组帧、按选中时刻取帧、多任务发送、UDS 诊断。
+- 双轴、分组、独立量程、3D 瀑布和同单位共轴，支持区间统计及详情。
+- BLF / ASC / TRC 2.1 / CSV 录制与分卷，BLF / ASC / TRC 离线分析、Bit 矩阵与基线对比。
+
+## 源码运行与构建
+
+使用 Windows x64 Python 3.13 虚拟环境。运行依赖见 requirements.txt，测试和构建锁定版本见 环境锁定.txt。在依赖已就绪的环境运行：
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py
-```
-
-完整测试和构建依赖见 `环境锁定.txt`。在项目根目录使用已安装这些依赖的虚拟环境运行：
-
-```powershell
-python -m unittest tests.test_core
+python main.py --offline
+python -m unittest tests.test_core tests.test_wide
 python -m tests.reference
-python main.py --check-beta
+python main.py --check-release
 python -m PyInstaller BusLens.spec
 ```
 
-显示验收和浮窗验收脚本需要双显示器。部分开发验收脚本使用原工程的输出目录约定。仅提供合成样例，旧版回归参照仅保留两个计算函数。MIT 许可见 LICENSE。
+部分开发验收脚本按原工程约定写入平级输出目录，显示及浮窗测试需双屏。源码仅附合成样例和用于回归的旧版参考函数。许可见 LICENSE。

@@ -15,4 +15,3 @@ with tempfile.TemporaryDirectory(dir=HOME) as td:
     for p in v.paths:
         for f in read(p):hash2.update(f.data);n+=1
     assert n==24000 and hash1.digest()==hash2.digest() and len(v.paths)>1;print('64B x',n,'volumes',len(v.paths),'identical');w.close();assert not errors,errors
-

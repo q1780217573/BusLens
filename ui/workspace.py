@@ -60,9 +60,28 @@ class Workspace(QObject):
         ix=v.indexAt(pt)
         if not ix.isValid():return
         v.setCurrentIndex(ix);choices=self.options(v);menu=QMenu(v)
+        if hasattr(self.w,'desktop_host') and v in (self.w.table,self.w.loggrid):
+            from ui.signal_picker import targets,bind
+            w=self.w;host=w.desktop_host;f=None
+            if v is w.loggrid and ix.row()<len(w.frames):f=w.frames[ix.row()]
+            elif self.log_mode and 0<=self.row<len(w.frames):f=w.frames[self.row]
+            src=('回放 CH'+str(f.channel+1)) if f else '手动解析';key=(f.aid,f.ext) if f else w.current;rx=f.rx if f else True
+            if v is w.table and key in w.db and ix.row()<len(w.rows):
+                b=bind(src,key,rx,w.db,w.rows[ix.row()][0],getattr(w,'db_path',''))
+                def send_snapshot(dest):
+                    from core.logs import Frame
+                    import time
+                    if b.key in dest.cap.items:return
+                    if not dest.add([b]):return
+                    try:frame=f if f else Frame(time.time(),key[0],bytes(w.data),key[1],len(w.data)>8)
+                    except ValueError:return
+                    dest.cap.batch(src,[frame],w.db);dest.render(True)
+                targets(menu,host,send_snapshot)
+            else:targets(menu,host,lambda dest:dest.choose(source=src,preset=key,rx=rx,db=w.db,path=getattr(w,'db_path','')))
+            menu.addSeparator()
         for title in choices:menu.addAction(title)
         act=menu.exec(v.viewport().mapToGlobal(pt))
-        if act:self.copy(choices[act.text()])
+        if act and act.text() in choices:self.copy(choices[act.text()])
     def eventFilter(self,obj,e):
         kind=e.type()
         if kind==QEvent.KeyPress and obj in self.copy_widgets and e.matches(QKeySequence.Copy):
@@ -103,7 +122,7 @@ class Workspace(QObject):
         self.caption.setText(title);self.rendering=True
         try:w.snapshot(key,a.data)
         finally:self.rendering=False
-        w.quick.setText('\n'.join(f"{s['name']}  {x:g} {s['unit']}" for s,_,x in w.rows) or '该报文无信号定义')
+        w.quick.setText('\n'.join(f"{s['name']}  {x} {s['unit']}" for s,_,x in w.rows) or '该报文无信号定义')
     def pick(self,item,col):
         w=self.w;key,name=item.data(0,Qt.UserRole);key=tuple(key);w.pages.setCurrentIndex(0);w.tree.setFocus()
         if (self.log_mode or w.frames) and w.current!=key:

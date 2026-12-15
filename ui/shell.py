@@ -26,7 +26,7 @@ def install(w):
         if i==5:c.refresh(True)
     w.pages.currentChanged.connect(changed);w.nav[0].setChecked(True)
     w.props.setObjectName('properties');w.head.setObjectName('heading');c.count.setObjectName('online');w.pages.widget(0).findChildren(QPushButton)[0].setObjectName('primary')
-    w.statusBar().showMessage('  BUSLENS    /    4.0 Beta2       ·       启动不连硬件       |       Ctrl+M  多通道      Ctrl+F  搜索      Ctrl+J  矩阵')
+    w.statusBar().showMessage('  BUSLENS    /    4.0.0       ·       启动不连硬件       |       Ctrl+M  多通道      Ctrl+F  搜索      Ctrl+J  矩阵')
 
 def colors(w):
     for b,path in zip(w.nav,[paths[k] for k in (0,1,2)]):b.setIcon(icon(path,('#81b4ff' if w.dark else '#2563da') if b.isChecked() else ('#a6bdd6' if w.dark else '#647892')))

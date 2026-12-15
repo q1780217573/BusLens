@@ -1,3 +1,6 @@
+from ui.signal_picker import SignalTree,targets,bind,destination
+from core.precision import text,raw_display,details
+from ui.wide import show_value
 from display import data_font,step
 from base9 import *
 from PySide6.QtWidgets import QFileDialog,QStyledItemDelegate,QStyle,QStyleOptionViewItem,QScrollArea,QSizePolicy
@@ -51,7 +54,12 @@ class View(QWidget):
         elif kind==2:
             t=self.grid=QScrollArea();t.setWidgetResizable(True);body=QWidget();t.setWidget(body);self.lines=QVBoxLayout(body);self.lines.addStretch()
         else:
-            t=self.grid=QTreeWidget();t.setAlternatingRowColors(True);t.setHeaderLabels(['通道 · 报文 / 信号','ID / Raw','物理值','单位','枚举 / DATA','时间(s)']);t.setColumnWidth(0,268);t.setColumnWidth(4,220);t.itemDoubleClicked.connect(self.to_plot);t.setContextMenuPolicy(Qt.CustomContextMenu);t.customContextMenuRequested.connect(self.signal_menu)
+            t=self.grid=SignalTree();t.setAlternatingRowColors(True);t.setHeaderLabels(['通道 · 报文 / 信号','ID / Raw','物理值','单位','枚举 / DATA','时间(s)']);t.setColumnWidth(0,268);t.setColumnWidth(4,220);t.itemDoubleClicked.connect(self.to_plot);t.setContextMenuPolicy(Qt.CustomContextMenu);t.customContextMenuRequested.connect(self.signal_menu)
+        if kind==1:t.pressed.connect(lambda ix:w.studio.capture(self,ix) if hasattr(w,'studio') else None)
+        m.addAction('保存显示报文…',lambda:w.studio.logs.export(self))
+        if kind==0:
+            from ui.studio import drag_grid
+            drag_grid(w,self)
         l.addWidget(t,1);self.info=QLabel();self.info.setMinimumWidth(1);self.info.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Preferred);row(l,self.info,None,*([self.follow] if kind==0 else [button('选择信号',self.choose)] if kind==2 else [button('展开',t.expandAll),button('折叠',t.collapseAll)]));self.clear();self.channel.currentIndexChanged.connect(self.clear);self.mode.currentIndexChanged.connect(self.clear);self.query.textChanged.connect(self.clear);self.direction.currentIndexChanged.connect(self.clear);self.format.currentIndexChanged.connect(self.clear);self.bus.batch.connect(self.receive);self.bus.changed.connect(self.status);self.timer=QTimer(self);self.timer.timeout.connect(self.render);self.timer.start(110)
         if kind==0 and s.get('header'):t._dpi_cols=s.get('scale',1.0);t._dpi_data_width=s.get('advance');t.horizontalHeader().restoreState(QByteArray.fromHex(s['header'].encode()))
         if kind==0:
@@ -78,10 +86,22 @@ class View(QWidget):
     def status(self):
         for c in sorted(self.bus.sources):
             if self.channel.findText(c)<0:self.channel.addItem(c)
-        msg=f'{"冻结" if self.pause.isChecked() else "接收"} · 匹配 {self.count} 帧 · {self.err or Path(self.path).name or "跟随来源 DBC"} · {self.direction.currentText()} {self.format.currentText()} · 屏蔽 {len(self.hidden_ids)}';self.info.setText(msg);self.info.setToolTip(msg+'\n'+self.path)
+        sources=[self.channel.currentText()] if self.channel.currentIndex() else list(self.starts)
+        labels=set()
+        for src in sources:
+            if src.startswith('PCAN_'):
+                s=getattr(getattr(self.host,'ch',None),'sessions',{}).get(src)
+                active=s and s.ready and not s.done.is_set() and not s.error
+                labels.add(('在线' if self.sessions_seen.get(src) is s else '在线 · 等待新帧') if active else '未连接')
+                if src in self.starts and (not active or self.sessions_seen.get(src) is not s):labels.add('历史缓存')
+            elif src.startswith('回放'):labels.add('离线回放')
+            elif src in CHANNELS:labels.add('模拟' if src in self.bus.online else '模拟已停' if src not in self.starts else '模拟历史')
+            else:labels.add('离线')
+        state=('冻结 · ' if self.pause.isChecked() else '')+(' / '.join(sorted(labels)) or '等待数据')
+        msg=f'{state} · 匹配 {self.count} 帧 · {self.err or Path(self.path).name or "跟随来源 DBC"} · {self.direction.currentText()} {self.format.currentText()} · 屏蔽 {len(self.hidden_ids)}';self.info.setText(msg);self.info.setToolTip(msg+'\n'+self.path)
     def freeze(self):self.pause.setText('继续' if self.pause.isChecked() else '暂停');self.dirty=True;self.status()
     def clear(self,*_):
-        self.starts={};self.count=0;self.latest={};self.trace=deque(maxlen=800);self.nodes={};self.dirty=True;self.snapshot=[];self.prior={};self.baseline=None;self.totals=defaultdict(int);self.period={};self.prev={};self.status()
+        self.sessions_seen={};self.starts={};self.count=0;self.latest={};self.trace=deque(maxlen=800);self.nodes={};self.dirty=True;self.snapshot=[];self.prior={};self.baseline=None;self.totals=defaultdict(int);self.period={};self.prev={};self.status()
         if not self.kind:self.grid.store.replace([])
         elif self.kind==2:
             for label,t in self.plots.values():label.deleteLater();t.deleteLater()
@@ -103,10 +123,12 @@ class View(QWidget):
             if q and not ranges:
                 msg=db.get((f.aid,f.ext),{});names=[msg.get('name','')]+[x['name'] for x in msg.get('signals',[])]
                 if not any(q in n.lower() for n in names):continue
+            if hasattr(self.host,'studio'):self.host.studio.logs.filtered(self,src,f)
             k=(src,f.aid,f.ext,f.rx,f.fd,f.remote);self.count+=1;self.totals[k]+=1;old=self.latest.get(k)
             if old:self.prev[k]=old[1].data;self.period[k]=(f.ts-old[1].ts)*1000
             if not old and len(self.latest)>=5000:
                 z=next(iter(self.latest));self.latest.pop(z);self.totals.pop(z,None);self.prev.pop(z,None);self.period.pop(z,None);self.err='聚合限 5000 项，已淘汰旧键'
+            if src.startswith('PCAN_'):self.sessions_seen[src]=getattr(getattr(self.host,'ch',None),'sessions',{}).get(src)
             self.starts.setdefault(src,f.ts);self.latest[k]=(k,f,ts);self.dirty=True
             if trace:self.trace.append((k,f,ts))
     def render(self):
@@ -127,7 +149,7 @@ class View(QWidget):
             except (ValueError,KeyError,IndexError):signals=[];name+=' · 长度或定义不符'
             parent=g
             if self.kind==1:
-                parent=self.node(k,g,[f'{src} · {dr} · {name}',aid,typ,'',data,stamp]);seen.add(k)
+                parent=self.node(k,g,[f'{src} · {dr} · {name}',aid,typ,'',data,stamp]);parent.frame_ref=(src,f);seen.add(k)
             for s,raw,x in signals:
                 n=s['name'];sk=k+(n,);unit=s['unit'];tag=f'{src} · {aid} {dr} · {n}'
                 if self.watch and n not in self.watch:continue
@@ -136,9 +158,10 @@ class View(QWidget):
                         if len(self.plots)>=4:continue
                         label=QLabel();t=Trace();self.lines.insertWidget(self.lines.count()-1,label);self.lines.insertWidget(self.lines.count()-1,t);self.plots[sk]=(label,t)
                     label,t=self.plots[sk]
-                    if getattr(t,'stamp',None)!=ts:t.stamp=ts;t.samples=(t.samples+[x])[-200:];t.update();label.setText(f'{tag}  {x:g} {unit} · 最近 200 个刷新采样点')
+                    if getattr(t,'stamp',None)!=ts:t.stamp=ts;t.samples=(t.samples+[x])[-200:];t.update();label.setText(f'{tag}  {text(x)} {unit} · 最近 200 个刷新采样点')
                 else:
-                    node=self.node(sk,parent,[n if self.kind==1 else tag,str(raw),f'{x:.12g}',unit,str(s['enums'].get(raw,'')),stamp]);node.setData(0,Qt.UserRole,(src,n));seen.add(sk)
+                    node=self.node(sk,parent,[n if self.kind==1 else tag,raw_display(s,raw),text(x),unit,str(s['enums'].get(raw,'')),stamp]);node.setData(0,Qt.UserRole,(src,n));seen.add(sk);node._value=(s,raw,x);node.binding=bind(src,(f.aid,f.ext),f.rx,self.database(src),s,self.path)
+                    if s['length']>64:node.setToolTip(1,details(s,raw,x));node.setToolTip(2,text(x))
         if not self.kind:
             y=g.verticalScrollBar().value();g.store.replace(out)
             if self.follow.isChecked() and trace:g.scrollToBottom()
@@ -155,12 +178,19 @@ class View(QWidget):
         return a
     def to_plot(self,a,*_):self.link(a,2)
     def link(self,a,kind):
-        pair=a.data(0,Qt.UserRole)
-        if pair:self.host.new(kind,dict(channel=pair[0],watch=[pair[1]],dbc=self.path))
+        if hasattr(a,'binding'):destination(self.host,kind).add([a.binding])
     def signal_menu(self,pt):
-        a=self.grid.itemAt(pt)
-        if not a or not a.data(0,Qt.UserRole):return
-        m=QMenu(self);m.addAction('加入新曲线',lambda:self.link(a,2));m.addAction('新建信号监控',lambda:self.link(a,3));m.addAction('复制实际值',lambda:QApplication.clipboard().setText(a.text(2)));m.exec(self.grid.viewport().mapToGlobal(pt))
+        a=self.grid.itemAt(pt);m=QMenu(self)
+        if a and hasattr(a,'binding'):
+            values=[x.binding for x in self.grid.selectedItems() if hasattr(x,'binding')] if a.isSelected() else [a.binding]
+            targets(m,self.host,lambda dest:dest.add(values));v=a._value
+            m.addAction('查看 HEX / DEC / BIN',lambda:show_value(self,*v));m.addAction('复制完整 Raw',lambda:QApplication.clipboard().setText(raw_display(v[0],v[1])));m.addAction('复制实际值',lambda:QApplication.clipboard().setText(text(v[2])))
+        else:
+            first=a.child(0) if a and a.childCount() else None
+            if first and hasattr(first,'binding'):
+                b=first.binding;db=self.database(b.src);targets(m,self.host,lambda dest:dest.choose(source=b.src,preset=(b.aid,b.ext),rx=b.rx,db=db,path=self.path))
+            else:targets(m,self.host,lambda dest:dest.choose(db=self.db,path=self.path))
+        m.exec(self.grid.viewport().mapToGlobal(pt));m.deleteLater()
     def inspect(self,r):
         if 0<=r<len(self.snapshot):
             k,f,_=self.snapshot[r];self.host.inspect_frame(f,self.database(k[0]))
@@ -168,6 +198,8 @@ class View(QWidget):
         r=self.grid.indexAt(pt).row()
         if not 0<=r<len(self.snapshot):return
         k,f,_=self.snapshot[r];db=self.database(k[0]);m=QMenu(self);data=f.data.hex(' ').upper();copy=QApplication.clipboard().setText
+        targets(m,self.host,lambda dest:dest.choose(source=k[0],preset=(f.aid,f.ext),rx=f.rx,db=db,path=self.path))
+        m.addSeparator()
         def exclude():self.hidden_ids.add(f.aid);self.clear()
         def pin():self.pins.symmetric_difference_update([f.aid]);self.dirty=True
         def compare():

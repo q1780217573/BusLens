@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(dir=data) as tmp:
     r=Path(tmp);shutil.copytree(root/'样例',r/'样例');shutil.copy2(root/'app.ico',r)
     w=Window(r);w.setAttribute(Qt.WA_DontShowOnScreen);w.resize(1440,900);w.show();w.standard();c=w.channels;assert not c.sessions
     def shot(widget,key):
-        app.processEvents();assert widget.grab().save(str(pics/f'Beta1-配置-{key}-{scale}.png'))
+        app.processEvents();assert widget.grab().save(str(pics/f'V4.0.0-配置-{key}-{scale}.png'))
     from unittest.mock import patch
     w.example()
     class TestSource:

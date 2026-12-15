@@ -1,3 +1,4 @@
+from .floating import tool_pin
 """Non-modal channel tools. No implicit hardware selection or automatic restart."""
 from pathlib import Path
 import time,csv
@@ -23,7 +24,7 @@ def spin(low,high,x):
 class Popup(QDialog):
     def __init__(self,w,title,body,size):
         super().__init__(w,Qt.Window);self.w=w;self.body=body;self.setWindowTitle('BusLens   /   '+title);self.resize(*size);self.setModal(False)
-        layout=QVBoxLayout(self);layout.setContentsMargins(10,10,10,10);layout.addWidget(body)
+        layout=QVBoxLayout(self);layout.setContentsMargins(10,10,10,10);layout.addWidget(body);tool_pin(self)
     def hideEvent(self,e):
         self.body.stop()
         if self.body is self.w.lab:self.body.finish()
@@ -39,7 +40,7 @@ class Tasks(QWidget):
         self.grid=QTableWidget(0,7);self.grid.setHorizontalHeaderLabels(['启用','ID','类型','间隔 ms','次数','已发','数据 HEX · 双击回填']);self.grid.horizontalHeader().setStretchLastSection(True);self.grid.setAlternatingRowColors(True)
         for i,width in enumerate([66,120,135,86,76,68]):self.grid.setColumnWidth(i,width)
         self.grid.cellDoubleClicked.connect(self.fill);v.addWidget(self.grid);self.status=QLabel('离线可编辑，列表只保存加入时的快照');self.status.setWordWrap(True)
-        row(v,self.mode,self.loop,('启动列表…',self.start),('停止',self.stop),self.status)
+        row(v,self.mode,self.loop,('启动列表',self.start),('停止',self.stop),self.status)
         self.timer=QTimer(self);self.timer.setInterval(5);self.timer.setTimerType(Qt.PreciseTimer);self.timer.timeout.connect(self.tick)
         if raw:
             editor.messages.hide();editor.table.hide();editor.files.hide();editor.layout().itemAt(0).layout().itemAt(1).widget().hide();editor.layout().itemAt(0).layout().itemAt(0).widget().setText('普通发送   /   原始帧 · ID 按十六进制');editor.text.setFixedHeight(78)
@@ -121,7 +122,6 @@ class Tasks(QWidget):
             if not tasks:raise ValueError('未勾选任务')
         except Exception as exc:self.status.setText(str(exc));return
         self.parallel=self.mode.currentText().startswith("并行");self.repeat=self.loop.isChecked()
-        if not ask(self,'确认发送列表',f'{s.p.channel} · {self.mode.currentText()} · 每轮 {sum(a[3] for a in tasks)} 帧\n循环：{"是，持续至停止" if self.repeat else "否"}。仅限授权台架。继续？'):return
         if not s.ready or s.done.is_set() or s.owner or self.w.channels.sources.get(e.target.currentData()) is not s:return
         self.active=s;s.owner=self;self.editor.target.setEnabled(False);self.jobs=tasks;self.cancel=Event();self.pending=None;self.counter=0;self.next_time=0;self.grid.setEnabled(False);self.timer.start();self.status.setText('发送中')
         for a in tasks:self.grid.item(a[0],5 if self.raw else 6).setText('0')

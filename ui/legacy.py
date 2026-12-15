@@ -1,3 +1,4 @@
+from core.precision import check_edit,physical,text,hexraw,details
 from .tools_tx import *
 from . import tools_tx
 from .legacy_fields import SERVICES
@@ -68,6 +69,7 @@ class DbcLegacy(Tasks,Layout):
         self.keys=sorted(self.w.db);self.messages.setRowCount(0)
         for i,k in enumerate(self.keys):
             m=self.w.db[k];put(self.messages,[i+1,m['name'],f'0x{k[0]:X}'+(' EXT' if k[1] else ''),m['transmitter'],m['cycle_ms'] or '-'])
+        if hasattr(self,'finder'):self.finder.refresh()
         self.status.setText('双击左侧消息加入发送列表' if self.keys else '未加载 DBC，请打开文件')
     def menu(self,pt):
         i=self.messages.rowAt(pt.y());menu=QMenu(self);menu.addAction('添加到发送列表')
@@ -82,6 +84,7 @@ class DbcLegacy(Tasks,Layout):
             except ValueError:errors.append(sig['name'])
         try:self.append(Frame(0,k[0],data,k[1],len(data)>8,False),max(10,m['cycle_ms'] or 100),1)
         except Exception as exc:self.status.setText(str(exc))
+        if hasattr(self,'finder'):self.finder.locate(k)
         if errors:self.status.setText('默认值无法精确表示，保留原始位：'+','.join(errors))
     def append(self,f,ms,n,on=True):
         k=f.aid,f.ext;m=self.w.db[k];decode_message(f.data,m)
@@ -119,10 +122,12 @@ class DbcLegacy(Tasks,Layout):
             active={s['name']:(r,x) for s,r,x in decode_message(f.data,m)}
             for j,s in enumerate(m['signals']):
                 name=s['name'];r,x=active.get(name,(None,None));lo=s['min'];hi=s['max']
-                def num(v):return format(v,'.13g') if isinstance(v,float) else str(v)
+                def num(v):return text(v)
                 if lo is None and hi is None:
-                    p=s['plan'];bounds=[a*s['factor']+s['offset'] for a in (-p.sign,p.mask-p.sign)];lo='≈'+num(min(bounds));hi='≈'+num(max(bounds))
-                put(self.signals,[j+1,name,f'0x{r:X}' if r is not None else '—',num(x) if x is not None else '未激活',s['unit'],num(s['factor']),num(s['offset']),s['start_bit'],s['length'],num(lo),num(hi)],3 if x is not None else -1)
+                    p=s['plan'];bounds=[physical(s,a) for a in (-p.sign,p.mask-p.sign)];lo='≈'+num(min(bounds));hi='≈'+num(max(bounds))
+                put(self.signals,[j+1,name,hexraw(s,r) if r is not None else '—',num(x) if x is not None else '未激活',s['unit'],num(s['factor']),num(s['offset']),s['start_bit'],s['length'],num(lo),num(hi)],3 if x is not None else -1)
+                if r is not None and s['length']>64:
+                    for col in (2,3):self.signals.item(j,col).setToolTip(details(s,r,x))
         finally:self.busy=False
     def kind(self,idx):
         i=self.grid.currentRow()
@@ -134,13 +139,28 @@ class DbcLegacy(Tasks,Layout):
         i=self.grid.currentRow();f=self.frames[i];m=self.w.db[f.aid,f.ext];s=m['signals'][j];name=s['name']
         try:
             val=self.signals.item(j,3).text();lo,hi=s['min'],s['max']
-            if lo is not None and hi is not None and lo<hi and not lo<=float(val)<=hi:raise ValueError(f'超出 {lo} ~ {hi}，保留原值')
-            data=pack_message(m,{name:val},f.data);self.frames[i]=replace(f,data=data);cell=self.grid.item(i,4);cell.setText(data.hex(' ').upper());cell.setToolTip(cell.text());self.status.setText(name+' 已更新')
+            expected=check_edit(s,val)
+            data=pack_message(m,{name:val},f.data)
+            actual=next((x for field,_,x in decode_message(data,m) if field is s),None)
+            if actual!=expected:raise ValueError('组帧回读不一致，已保留原值')
+            self.frames[i]=replace(f,data=data);cell=self.grid.item(i,4);cell.setText(data.hex(' ').upper());cell.setToolTip(cell.text());self.status.setText(name+' 已更新')
         except Exception as exc:self.status.setText(str(exc))
         self.select(i);self.signals.setCurrentCell(j,3)
     def copy_signal(self,pt):
         i=self.signals.rowAt(pt.y());menu=QMenu(self);menu.addAction('复制信号名')
-        if i>=0 and menu.exec(self.signals.viewport().mapToGlobal(pt)):self.w.workspace.copy(self.signals.item(i,1).text())
+        if i<0:return
+        menu.addAction('复制完整 Raw HEX');menu.addAction('复制完整物理值');menu.addAction('查看 HEX / DEC / BIN')
+        act=menu.exec(self.signals.viewport().mapToGlobal(pt))
+        if not act:return
+        j=menu.actions().index(act)
+        if j<3:self.w.workspace.copy(self.signals.item(i,j+1).text());return
+        k=self.grid.currentRow()
+        if k<0:return
+        f=self.frames[k];m=self.w.db[f.aid,f.ext];sig=m['signals'][i]
+        for s,r,x in decode_message(f.data,m):
+            if s is sig:
+                from .wide import show_value
+                show_value(self,s,r,x);return
     def copy_data(self,include):
         i=self.grid.currentRow()
         if i>=0:
@@ -156,7 +176,7 @@ class DbcLegacy(Tasks,Layout):
     def save_csv(self,p):
         rows=[]
         for i,f in enumerate(self.frames):
-            m=self.w.db[f.aid,f.ext];ms,n,on=self.params(i);values=';'.join(f"{s['name']}={x}" for s,r,x in decode_message(f.data,m));rows.append([hex(f.aid),m['name'],ms,int(on),values,int(f.fd),int(f.brs),f.data.hex(' '),int(f.ext)])
+            m=self.w.db[f.aid,f.ext];ms,n,on=self.params(i);values=';'.join(f"{s['name']}={text(x)}" for s,r,x in decode_message(f.data,m));rows.append([hex(f.aid),m['name'],ms,int(on),values,int(f.fd),int(f.brs),f.data.hex(' '),int(f.ext)])
         with open(p,'x',encoding='utf-8-sig',newline='') as file:
             out=csv.writer(file);out.writerow('ID 名称 间隔ms 启用 信号值 FD BRS 快照 扩展'.split());out.writerows(rows)
 

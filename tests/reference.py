@@ -12,7 +12,10 @@ for ref in lib.messages:
         data=rng.randbytes(ref.length)
         if m['switch']:data=bytes([1+i%2])+data[1:]
         actual={s['name']:x for s,v,x in decode_message(data,m)}
-        assert actual==ref.decode(data,decode_choices=False),(ref.name,actual)
+        external=ref.decode(data,decode_choices=False)
+        assert actual.keys()==external.keys()
+        assert all((v==external[n] if isinstance(external[n],int) else math.isclose(float(v),external[n],rel_tol=2e-15,abs_tol=1e-15)) for n,v in actual.items()),(ref.name,actual)
+        assert pack_message(m,actual,data)==data,ref.name
 for i in range(3000):
     n=rng.choice([1,4,8,12,16,32,64]);w=rng.randint(1,min(64,n*8));le=i%2;sign=bool(i&2);start=rng.randint(0,n*8-w)^(0 if le else 7)
     ref=Message(1,'m',n,[Signal('x',start,w,byte_order='little_endian' if le else 'big_endian',is_signed=sign)],is_fd=n>8)

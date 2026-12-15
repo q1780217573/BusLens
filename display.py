@@ -49,6 +49,8 @@ def wrap_dialog(d):
 class Display(QObject):
     def __init__(self,host):
         super().__init__(host);self.host=host;self.ini=host.ini;self.app=QApplication.instance();self.separate=self.ini.value('display/perScreen',True,type=bool);self.preview=None;self.running=False;self.pending={};self._screens=set()
+        from ui.popup_style import PopupStyle
+        self.popup_style=PopupStyle(self)
         self.app.installEventFilter(self);self.app.screenAdded.connect(self.topology);self.app.screenRemoved.connect(self.topology);self.topology();m=host.menus[6];first=m.actions()[0];a=m.addAction('显示与缩放…',self.edit);m.insertAction(first,a);z=QMenu('界面缩放',m);m.insertMenu(first,z)
         for n in LEVELS:z.addAction(f'{n}%',lambda checked=False,x=n:self.change(host,x))
         z.addSeparator();z.addAction('放大    Ctrl++',lambda:self.zoom(host,1));z.addAction('缩小    Ctrl+-',lambda:self.zoom(host,-1));z.addAction('恢复 100%    Ctrl+0',lambda:self.change(host,100));m.insertSeparator(first)
@@ -128,7 +130,8 @@ class Display(QObject):
             if isinstance(w,QMainWindow) and w is not self.host and not hasattr(w,'_dpi_scroll'):
                 body=w.takeCentralWidget()
                 if body:
-                    sc=QScrollArea();sc.setWidgetResizable(True);sc.setFrameShape(QScrollArea.NoFrame);sc.setWidget(body);sc.setMinimumSize(0,0);sc.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored);w.setCentralWidget(sc);w._dpi_scroll=sc
+                    sc=QScrollArea();sc.setWidgetResizable(True);sc.setFrameShape(QScrollArea.NoFrame);sc.setWidget(body);sc.setMinimumSize(0,0);sc.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored);w.setCentralWidget(sc);body.show();sc.show();sc.setMinimumHeight(185);w._dpi_scroll=sc
+                    if hasattr(w,"bottom") and not w.bottom.isFloating():w.resizeDocks([w.bottom],[min(300,w.height()//3)],Qt.Vertical)
                     dock=getattr(w,'right',None)
                     if dock:
                         content=dock.widget();content.setParent(None);pane=QScrollArea();pane.setWidgetResizable(True);pane.setFrameShape(QScrollArea.NoFrame);pane.setWidget(content);pane.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored);dock.setWidget(pane);dock.setMinimumSize(100,80)

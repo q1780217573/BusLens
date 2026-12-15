@@ -1,3 +1,6 @@
+from .floating import Dock,tool_pin
+from core.precision import raw_display,text,details
+from .wide import show_value
 from PySide6.QtCore import Qt,QTimer,QSettings,QByteArray
 from PySide6.QtGui import QIcon,QShortcut,QKeySequence,QColor
 from PySide6.QtWidgets import (QScrollArea,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QDockWidget,QTreeWidget,QTreeWidgetItem,QLineEdit,QPushButton,QComboBox,QLabel,QTabWidget,QFileDialog,QCheckBox,QTableWidget,QTableWidgetItem,QApplication,QHeaderView,QAbstractItemView,QMessageBox)
@@ -27,16 +30,16 @@ def combo(*names):
 
 class Window(QMainWindow):
     def __init__(self,root):
-        super().__init__();self.root=root;self.resize(1440,900);self.setWindowTitle('BusLens · 观澜 4.0 Beta2 | 离线分析及通道详情')
+        super().__init__();self.root=root;self.resize(1440,900);self.setWindowTitle('BusLens · 观澜 4.0.0 | 离线分析及通道详情')
         self.setWindowIcon(QIcon(str(root/'app.ico')));self.setAcceptDrops(True)
-        self.cfg=QSettings(str(root/'分析工作区Beta2.ini'),QSettings.IniFormat)
+        self.cfg=QSettings(str(root/'分析工作区V4.0.0.ini'),QSettings.IniFormat)
         self.job=None;self.frames=[];self.hist=[];self.db={};self.base={};self.rows=[];self.current=None;self.sel=0
         self.pages=QTabWidget();self.setCentralWidget(self.pages);self.setDockNestingEnabled(True)
         self.find=QLineEdit();self.find.setPlaceholderText('搜索 ID / 报文 / 信号');self.tree=QTreeWidget();self.tree.setHeaderLabels(['DBC 资源管理器']);self.tree.itemClicked.connect(self.pick);self.tree.itemDoubleClicked.connect(lambda item,col:self.workspace.manual(item))
         self.delay=QTimer(self);self.delay.setSingleShot(True);self.delay.timeout.connect(self.rebuild);self.find.textChanged.connect(lambda:self.delay.start(180))
         self.left=self.dock('报文与信号',panel(self.find,bar(button('展开',self.tree.expandAll),button('折叠',self.tree.collapseAll)),self.tree),Qt.LeftDockWidgetArea)
         self.ident=QLineEdit('0x214');self.ident.setMaximumWidth(114);self.payload=QLineEdit();self.payload.returnPressed.connect(self.decode);self.ident.returnPressed.connect(self.decode)
-        self.kind=combo('标准帧','扩展帧');self.radix=combo('自动 / DEC','HEX');self.table=Grid('信号名称 Raw 物理值 单位 枚举 起始位 位长 注释');self.table.clicked.connect(lambda ix:self.focus_signal(ix.row()))
+        self.kind=combo('标准帧','扩展帧');self.radix=combo('自动 / DEC','HEX');self.table=Grid('信号名称 Raw 物理值 单位 枚举 起始位 位长 注释');self.table.clicked.connect(lambda ix:self.focus_signal(ix.row()));self.table.doubleClicked.connect(lambda ix:show_value(self,*self.rows[ix.row()]))
         self.head=QLabel('未解析');self.head.setTextFormat(Qt.PlainText);self.head.setMinimumWidth(170);self.head.setWordWrap(True)
         self.byteview=QTableWidget(1,0);self.byteview.setEditTriggers(QAbstractItemView.NoEditTriggers);self.byteview.verticalHeader().hide();self.byteview.setFixedHeight(84);self.byteview.horizontalHeader().setDefaultSectionSize(49);self.byteview.cellClicked.connect(self.pick_byte)
         self.pages.addTab(panel(bar(self.ident,self.radix,self.kind,self.payload,button('解析',self.decode),button('粘贴',self.paste),button('清空',self.clear)),bar(self.head,button('设为基准',self.pin),button('复制信号名',self.copy_name)),self.byteview,self.table),'DBC 解析')
@@ -66,7 +69,7 @@ class Window(QMainWindow):
         self.table.setColumnWidth(0,140)
         for col,width in enumerate([140,72,80,58,64,60,50,115]):self.table.setColumnWidth(col,width)
         self.resizeDocks([self.left,self.right],[224,236],Qt.Horizontal);self.resizeDocks([self.bottom],[256],Qt.Vertical)
-        self.statusBar().showMessage('BusLens  4.0 α3    |    仅离线 · 未连接硬件    |    Ctrl+F 搜索    Ctrl+J 矩阵')
+        self.statusBar().showMessage('BusLens  4.0.0    |    仅离线 · 未连接硬件    |    Ctrl+F 搜索    Ctrl+J 矩阵')
         tb=self.addToolBar('工作区');tb.setObjectName('toolbar');tb.setMovable(False)
         brand=QLabel('  BusLens   ');brand.setStyleSheet('font: bold 18px Segoe UI; color:#3983eb;');tb.addWidget(brand);tb.addSeparator()
         for name,fn in [('打开 DBC',self.browse),('示例',self.example),('标准布局',self.standard),('专注解析',self.focus_layout)]:tb.addWidget(button(name,fn))
@@ -83,13 +86,18 @@ class Window(QMainWindow):
         from .tools_tx import Tools
         self.tools=Tools(self);self.pages.setTabVisible(1,False);self.pages.setTabVisible(3,False)
         self.sender.targets();self.initial=self.saveState();self.restoreState(self.cfg.value('layout',QByteArray()))
-        self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(100)
+        self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(100);tool_pin(self)
 
     def dock(self,name,widget,area):
-        d=QDockWidget(name,self);d.setObjectName(name);d.setWidget(widget);self.addDockWidget(area,d);return d
+        d=Dock(name,self);d.setObjectName(name);d.setWidget(widget);self.addDockWidget(area,d);return d
+    def showEvent(self,e):
+        if hasattr(self,'_pending_theme'):
+            self.theme.setCurrentIndex(self._pending_theme);del self._pending_theme
+        super().showEvent(e)
     def standard(self):
         self.workspace.log.show()
         self.restoreState(self.initial)
+        if hasattr(self,"desktop_host"):self.rail.hide();self.channelbar.hide()
         self.workspace.reveal()
     def focus_layout(self):self.pages.setCurrentIndex(0);self.workspace.collapse();self.bottom.hide();self.right.hide()
     def style_ui(self,*_):
@@ -108,12 +116,22 @@ class Window(QMainWindow):
         if self.rows:self.focus_signal(self.sel)
     def search(self):self.pages.setCurrentIndex(0);self.left.show();self.find.setFocus();self.find.selectAll()
     def browse(self):
+        h=getattr(self,'desktop_host',None)
+        if h and getattr(h,'engine',None) is self and hasattr(h,'studio'):return h.studio.dbc()
         p=QFileDialog.getOpenFileName(self,'选择 DBC',str(self.root),'DBC (*.dbc)')[0]
         if p:self.load(p)
     def example(self):
         if self.load(self.root/'样例/工程验证.dbc'):self.snapshot((532,False),bytes.fromhex('E803DC0503018A2F'))
     def load(self,p):
         try:db=parse_dbc(p)[0]
+        except ValueError as exc:
+            try:db=parse_dbc(p,compatible=True)[0]
+            except Exception as fallback:self.error(str(fallback));return False
+            if not db.issues:self.error(str(exc));return False
+            box=QMessageBox(self);box.setWindowTitle('DBC 严格校验失败');box.setIcon(QMessageBox.Warning)
+            box.setText(f'{exc}\n\n兼容模式将隔离 {len(db.blocked)} 个报文 ID，仅载入其余 {len(db)} 条。\n隔离项不可按 DBC 解码或组帧。继续？')
+            box.setDetailedText('\n'.join(db.issues));box.setStandardButtons(QMessageBox.Yes|QMessageBox.No);box.setDefaultButton(QMessageBox.No)
+            if box.exec()!=QMessageBox.Yes:return False
         except Exception as exc:self.error(str(exc));return False
         composing=self.tools.windows["dbc"].isVisible()
         tools=self.tools.windows['dbc'].body
@@ -121,7 +139,8 @@ class Window(QMainWindow):
         if tools.frames:
             if QMessageBox.question(self,'更换 DBC','更换 DBC 会清空原库发送列表，继续？',QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return False
             tools.clear()
-        self.lab.reset();self.quick.clear();self.db_path=str(p);self.db=db;self.sender.database(p);tools.reload();self.clear();self.base.clear();self.hist.clear();self.history.store.replace([]);self.find.clear();self.rebuild();self.left.setWindowTitle(Path(p).name);self.workspace.restore();self.tools.open("dbc") if composing else None;self.statusBar().showMessage(f"已加载 {Path(p).name} · {len(db)} 条报文",4000);return True
+        if hasattr(self,'desktop_host'):self.desktop_host.queue_save()
+        self.lab.reset();self.quick.clear();self.db_path='' if db.issues else str(p);self.db=db;self.sender.database(p);tools.reload();self.clear();self.base.clear();self.hist.clear();self.history.store.replace([]);self.find.clear();self.rebuild();self.left.setWindowTitle(Path(p).name+(f' · 隔离 {len(db.blocked)} 项' if db.issues else ''));self.left.setToolTip('\n'.join(db.issues));self.workspace.restore();self.tools.open("dbc") if composing else None;self.statusBar().showMessage(f"已加载 {Path(p).name} · {len(db)} 条报文",4000);return True
     def rebuild(self):
         self.tree.clear();q=self.find.text().lower().strip()
         for k,msg in sorted(self.db.items()):
@@ -156,11 +175,14 @@ class Window(QMainWindow):
     def snapshot(self,key,data):
         try:msg=self.db[key];rows=decode_message(data,msg)
         except Exception as exc:self.error(f'无法解析 {key}：{exc}');return
+        if hasattr(self,'desktop_host') and not self.workspace.rendering:
+            import time
+            self.desktop_host.publish_manual(key,data,self.db,time.time())
         previous=self.rows[self.sel][0]['name'] if self.rows and self.current==key else None
         if self.current!=key:self.trace.samples=[]
         self.current=key;self.data=data;self.rows=rows;self.base.setdefault(key,data);self.pages.setCurrentIndex(0)
         self.ident.setText(hex(key[0]));self.kind.setCurrentIndex(int(key[1]));self.payload.setText(data.hex(' ').upper());self.head.setText(f"{msg['name']}  ·  {len(data)} B  ·  {len(rows)} 信号")
-        self.table.store.replace([(s['name'],v,format(x,'.12g') if isinstance(x,float) else x,s['unit'],s['enums'].get(v,''),s['start_bit'],s['length'],s['comment']) for s,v,x in rows])
+        self.table.store.replace([(s['name'],raw_display(s,v),text(x),s['unit'],s['enums'].get(v,''),s['start_bit'],s['length'],s['comment']) for s,v,x in rows])
         if not self.workspace.rendering:
             self.workspace.log_mode=False
             if self.frames:self.workspace.caption.setText('手动快照 · 日志位置已保留，点击「回到选中帧」恢复')
@@ -181,7 +203,9 @@ class Window(QMainWindow):
         from html import escape
         color='#87b7ff' if self.dark else '#2468de'
         fields=[('原始值',str(v)),('起始位',s['start_bit']),('信号长度',str(s['length'])+' bit'),('字节序','Intel' if p.little else 'Motorola'),('缩放系数',s['factor']),('偏移量',s['offset']),('范围',f"{s['min']} ~ {s['max']}")]
-        self.props.setText(f"<h3>{escape(s['name'])}</h3><span style='color:{color};font-size:24px;font-weight:600'>{x:g}</span> {escape(s['unit'])}<p>{escape(s['comment'])}</p><hr><p><b>信号定义</b></p>"+"<table width='100%' cellspacing='6'>"+''.join(f"<tr><td>{k}</td><td align='right'>{z}</td></tr>" for k,z in fields)+f"</table><hr><p><b>解析公式</b></p>{v} × {s['factor']} + {s['offset']}")
+        self.props.setText(f"<h3>{escape(s['name'])}</h3><span style='color:{color};font-size:24px;font-weight:600'>{text(x)}</span> {escape(s['unit'])}<p>{escape(s['comment'])}</p><hr><p><b>信号定义</b></p>"+"<table width='100%' cellspacing='6'>"+''.join(f"<tr><td>{k}</td><td align='right'>{z}</td></tr>" for k,z in fields)+f"</table><hr><p><b>解析公式</b></p>{v} × {s['factor']} + {s['offset']}")
+        if s['length']>64:
+            self.props.setText('<b>'+escape(s['name'])+'</b><pre>'+escape(details(s,v,x)).replace('Raw DEC: ','Raw DEC: <br>').replace('物理值: ','物理值: <br>')+'</pre>')
         prev={a['name']:z for a,_,z in decode_message(base,self.db[self.current])}
         self.diff.setText(f"基准值  {prev.get(s['name'],'非当前分支')}\n当前值  {x}\n变化位数  {sum((a^b).bit_count() for a,b in zip(base,self.data))}")
         if append or not self.trace.samples:self.trace.samples=(self.trace.samples+[x])[-200:]
